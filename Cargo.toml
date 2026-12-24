@@ -1,0 +1,15 @@
+[package]
+name = "larp-ma-radio"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Music Assistant stations on the game radio, for larp"
+publish = false
+
+[lib]
+name = "larp_ma_radio"
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+panic = "unwind"
+strip = "debuginfo"
