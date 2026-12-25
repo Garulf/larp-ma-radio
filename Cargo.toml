@@ -17,6 +17,9 @@ crate-type = ["cdylib", "rlib"]
 panic = "unwind"
 strip = "debuginfo"
 
+[dependencies]
+nanomp3-core = "0.2.0"
+
 [target.'cfg(windows)'.dependencies]
 vicehook = { git = "https://github.com/0x000NULL/vicehook", tag = "v0.32.0" }
 windows-sys = { version = "0.61", features = [
