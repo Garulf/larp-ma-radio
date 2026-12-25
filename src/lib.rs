@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+pub mod approach;
 pub mod artwork;
 pub mod buffer;
 pub mod config;
@@ -7,6 +8,7 @@ pub mod director;
 pub mod http;
 pub mod icy;
 pub mod mix;
+pub mod music_assistant;
 #[cfg(windows)]
 pub mod output;
 pub mod player;
@@ -14,5 +16,6 @@ pub mod registry;
 pub mod scene;
 pub mod signatures;
 pub mod song;
+pub mod station;
 pub mod station_stream;
 pub mod tiles;

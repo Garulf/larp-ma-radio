@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the player should hear, from the state of the car and the people in the game.
 
+use crate::approach::Nearby;
+
 pub type Position = [f32; 3];
 
 /// Metres at which a parked car's radio fades out completely.
@@ -58,6 +60,8 @@ pub struct Scene {
     pub camera_right: Position,
     pub speech: bool,
     pub cinematic: bool,
+    /// Our stations that the selection on the wheel is about to reach.
+    pub nearby: Nearby,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

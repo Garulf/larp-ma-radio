@@ -4,7 +4,7 @@
 use crate::scene::{Audible, Sound};
 use std::time::{Duration, Instant};
 
-/// Passing a station on the way to another must not open a connection.
+/// Passing a station on the way to another must not open a connection, unless it has one already.
 const SETTLE: Duration = Duration::from_millis(300);
 /// Web Broadcast stops the music when nobody listens, so a silent station is soon let go.
 const LINGER: Duration = Duration::from_secs(5);
@@ -24,8 +24,14 @@ pub struct Director {
 }
 
 impl Director {
-    /// The station to be connected to, and what to play of it.
-    pub fn step(&mut self, now: Instant, heard: Option<Audible>) -> (Option<usize>, Target) {
+    /// The station to be connected to, and what to play of it. `is_ready` says whether a station
+    /// has a connection.
+    pub fn step(
+        &mut self,
+        now: Instant,
+        heard: Option<Audible>,
+        is_ready: impl Fn(usize) -> bool,
+    ) -> (Option<usize>, Target) {
         let Some(heard) = heard else {
             self.candidate = None;
             let since = *self.silent_since.get_or_insert(now);
@@ -35,7 +41,8 @@ impl Director {
             return (self.connected, Target::default());
         };
         self.silent_since = None;
-        if self.connected != Some(heard.station) && !self.settled_on(heard.station, now) {
+        let known = self.connected == Some(heard.station) || is_ready(heard.station);
+        if !known && !self.settled_on(heard.station, now) {
             return (self.connected, Target::default());
         }
         self.candidate = None;

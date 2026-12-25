@@ -2,11 +2,13 @@
 //! The running game, seen from a ViceHook script.
 
 use crate::radios::{NearbyRadios, radio_of};
+use larp_ma_radio::approach::{Browsing, nearby};
 use larp_ma_radio::registry::Game;
 use larp_ma_radio::scene::{CarRadio, Portable, Scene};
 use larp_ma_radio::signatures::*;
 use std::ffi::c_void;
-use vicehook::natives::{AUDIO, ENTITY, PED, PLAYER};
+use std::time::Instant;
+use vicehook::natives::{AUDIO, ENTITY, PAD, PED, PLAYER};
 use vicehook::{Arg, Entity, sys};
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -16,6 +18,7 @@ const RECEIVER_STATION: u64 = 0x1c0;
 const RECEIVER_ENABLED: u64 = 0x3d7;
 const STATION_DESCRIPTOR: u64 = 0x360;
 const DESCRIPTOR_KEY: u64 = 8;
+const RADIO_WHEEL_CONTROL: u32 = 85;
 
 const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x1246_0107_7D95_5A79;
 const DOES_PLAYER_VEH_HAVE_RADIO: u64 = 0x0045_375E_EF69_681D;
@@ -41,7 +44,8 @@ struct Camera([[f32; 4]; 4]);
 pub struct LiveGame {
     base: u64,
     last_car: Option<Entity>,
-    nearby: NearbyRadios,
+    around: NearbyRadios,
+    browsing: Browsing,
     /// Everything that is on one of our stations now, with that station.
     on_air: Vec<(Entity, usize)>,
 }
@@ -58,7 +62,8 @@ impl LiveGame {
             None => Ok(Self {
                 base,
                 last_car: None,
-                nearby: NearbyRadios::default(),
+                around: NearbyRadios::default(),
+                browsing: Browsing::default(),
                 on_air: Vec::new(),
             }),
         }
@@ -88,8 +93,13 @@ impl LiveGame {
         Settings { base: self.base }
     }
 
-    /// What the car radio code needs to know. `station_of` finds our station from its key.
-    pub fn look(&mut self, station_of: impl Fn(u32) -> Option<usize>) -> Option<Scene> {
+    /// What the car radio code needs to know. `station_of` finds our station from its key, out of
+    /// `ours`, which are the last on the wheel.
+    pub fn look(
+        &mut self,
+        station_of: impl Fn(u32) -> Option<usize>,
+        ours: usize,
+    ) -> Option<Scene> {
         let ped = PLAYER::PLAYER_PED_ID();
         if ped == Entity::default() {
             return None;
@@ -106,7 +116,7 @@ impl LiveGame {
         });
         let headphones = radio_of(self.base, ped).and_then(|radio| station_of(radio.key));
         let player = place_of(ped);
-        let mut around = self.nearby.look(self.base, player);
+        let mut around = self.around.look(self.base, player);
         around.retain(|(_, radio)| station_of(radio.key).is_some());
         let portable = around.first().and_then(|(object, radio)| {
             let station = station_of(radio.key)?;
@@ -119,10 +129,15 @@ impl LiveGame {
             around.iter().filter_map(|(object, radio)| Some((*object, station_of(radio.key)?))),
         );
         let camera = self.camera();
+        let (selected, tuned) = self.tuned_station();
+        let selected = selected as usize;
+        let wheel_open = PAD::IS_CONTROL_PRESSED(0, RADIO_WHEEL_CONTROL);
+        let browsing = self.browsing.step(Instant::now(), selected, wheel_open);
+        let ring = self.unlocked_count() as usize;
         Some(Scene {
             seated,
             retuning: flag(IS_RADIO_RETUNING, &[]),
-            tuned: station_of(self.tuned_station().1),
+            tuned: station_of(tuned),
             car,
             headphones,
             portable,
@@ -131,6 +146,7 @@ impl LiveGame {
             camera_right: xyz(camera.0[0]),
             speech: flag(IS_ANY_CONVERSATION_PLAYING, &[&false]),
             cinematic: flag(IS_CINEMATIC_CAM_RENDERING, &[]),
+            nearby: if browsing { nearby(selected, ring, ours) } else { Default::default() },
         })
     }
 

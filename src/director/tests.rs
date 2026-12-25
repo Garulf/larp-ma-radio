@@ -11,15 +11,17 @@ fn station(station: usize) -> Option<Audible> {
 struct Drive {
     director: Director,
     start: Instant,
+    ready: Option<usize>,
 }
 
 impl Drive {
     fn new() -> Self {
-        Self { director: Director::default(), start: Instant::now() }
+        Self { director: Director::default(), start: Instant::now(), ready: None }
     }
 
     fn at(&mut self, ms: u64, heard: Option<Audible>) -> (Option<usize>, Target) {
-        self.director.step(self.start + Duration::from_millis(ms), heard)
+        let now = self.start + Duration::from_millis(ms);
+        self.director.step(now, heard, |station| self.ready == Some(station))
     }
 }
 
@@ -58,4 +60,12 @@ fn a_short_silence_keeps_the_connection() {
     assert_eq!(drive.at(6000, station(0)), (Some(0), CABIN));
     assert_eq!(drive.at(10_000, None), (Some(0), SILENCE));
     assert_eq!(drive.at(15_000, None), (None, SILENCE));
+}
+
+#[test]
+fn a_station_that_is_ready_plays_at_once() {
+    let mut drive = Drive::new();
+    drive.ready = Some(1);
+    assert_eq!(drive.at(0, station(0)), (None, SILENCE));
+    assert_eq!(drive.at(100, station(1)), (Some(1), CABIN));
 }

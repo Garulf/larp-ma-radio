@@ -51,3 +51,25 @@ fn stations_past_the_limit_are_reported() {
     assert_eq!(list.stations.len(), MAX_STATIONS);
     assert_eq!(list.problems, ["line 17: only the first 16 stations are used"]);
 }
+
+#[test]
+fn settings_for_music_assistant_are_not_stations() {
+    let list = parse(
+        "@server = http://ma.lan:8095\nJazz = http://ma.lan/jazz.mp3\n@Playlists=http://ma.lan/gta.mp3\n@playlists = http://ma.lan/gta-2.mp3",
+    );
+    assert_eq!(names(&list), ["Jazz"]);
+    assert_eq!(list.server.unwrap().to_string(), "http://ma.lan:8095/");
+    let playlists: Vec<_> = list.playlists.iter().map(ToString::to_string).collect();
+    assert_eq!(playlists, ["http://ma.lan/gta.mp3", "http://ma.lan/gta-2.mp3"]);
+    assert_eq!(list.problems, Vec::<String>::new());
+}
+
+#[test]
+fn an_unknown_setting_is_reported() {
+    let list = parse("@servr = http://ma.lan:8095\n@server = nonsense");
+    assert_eq!(
+        list.problems,
+        ["line 1: the settings are @server and @playlists", "line 2: only http:// addresses work"]
+    );
+    assert_eq!((list.server, list.playlists), (None, vec![]));
+}

@@ -4,15 +4,15 @@
 use crate::now_playing::set_text;
 use crate::plugin::log;
 use larp_ma_radio::artwork::{self, Slot};
-use larp_ma_radio::config::StationConfig;
 use larp_ma_radio::registry::NewStation;
+use larp_ma_radio::station::Station;
 use larp_ma_radio::tiles::Tile;
 use std::path::Path;
 use vicehook::sys;
 
 /// Hands the names and pictures to ViceHook, and says which tiles the wheel's list needs for them.
 /// Call it before the game reads the pictures, which it does once.
-pub fn prepare(folder: &Path, stations: &[StationConfig], keys: &[NewStation]) -> Vec<Tile> {
+pub fn prepare(folder: &Path, stations: &[Station], keys: &[NewStation]) -> Vec<Tile> {
     for (station, key) in stations.iter().zip(keys) {
         if !set_text(key.key, &station.name) {
             log(&format!("{}: the name can't be shown", station.name));
@@ -34,12 +34,13 @@ pub fn prepare(folder: &Path, stations: &[StationConfig], keys: &[NewStation]) -
         .collect()
 }
 
-fn set_picture(folder: &Path, station: &StationConfig, slot: &Slot) -> Result<(), String> {
-    let picture = own_picture(folder, &station.name).map_or_else(
+fn set_picture(folder: &Path, station: &Station, slot: &Slot) -> Result<(), String> {
+    let cover = || Some(("its cover".to_owned(), station.cover.clone()?));
+    let picture = own_picture(folder, &station.name).or_else(cover).map_or_else(
         || artwork::prepare(artwork::DEFAULT),
         |(name, file)| {
             artwork::prepare(&file).or_else(|problem| {
-                log(&format!("{name}: {problem}; the built-in picture is used"));
+                log(&format!("{}: {name}: {problem}; the built-in picture is used", station.name));
                 artwork::prepare(artwork::DEFAULT)
             })
         },

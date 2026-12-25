@@ -2,11 +2,11 @@
 //! Keeps one station's audio coming in, on its own thread, until dropped.
 
 use crate::buffer::AudioBuffer;
-use crate::config::StationConfig;
 use crate::decode::Mp3Stream;
 use crate::http;
 use crate::icy::TitleReader;
 use crate::song::Song;
+use crate::station::Station;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -29,7 +29,7 @@ pub struct StationStream {
 }
 
 impl StationStream {
-    pub fn start(station: StationConfig, log: Sender<String>) -> Self {
+    pub fn start(station: Station, log: Sender<String>) -> Self {
         let buffer = SharedBuffer::default();
         let stop = Arc::new(AtomicBool::new(false));
         let song = SharedSong::default();
@@ -62,7 +62,7 @@ impl Drop for StationStream {
 }
 
 struct Listener {
-    station: StationConfig,
+    station: Station,
     log: Sender<String>,
     buffer: SharedBuffer,
     song: SharedSong,
@@ -95,7 +95,8 @@ impl Listener {
 
     /// Plays until told to stop or something goes wrong, and says what did.
     fn listen(&self, heard: &mut bool) -> String {
-        let stream = match http::open(&self.station.url) {
+        let prepared = self.station.prepare(|| !self.stopped());
+        let stream = match prepared.and_then(|()| http::open(&self.station.url)) {
             Ok(stream) => stream,
             Err(problem) => return problem,
         };

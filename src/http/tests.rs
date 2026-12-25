@@ -61,10 +61,6 @@ fn answers_that_are_not_an_mp3_stream_are_refused() {
     let refusal = |text: &str| head(text).unwrap_err();
     assert_eq!(refusal("HTTP/1.1 404 Not Found\r\n\r\n"), "the server answered 404 Not Found");
     assert_eq!(
-        refusal("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"),
-        "the address is text/html, not an MP3 stream"
-    );
-    assert_eq!(
         refusal("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"),
         "the server insists on a chunked answer"
     );
@@ -76,4 +72,24 @@ fn answers_that_are_not_an_mp3_stream_are_refused() {
 fn an_endless_head_is_refused() {
     let head = std::io::Read::chain(&b"HTTP/1.1 200 OK\r\n"[..], std::io::repeat(b'a'));
     assert_eq!(read_head(head).unwrap_err(), "the server's answer has no end");
+}
+
+#[test]
+fn a_web_page_is_not_a_station() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let page = url(&format!("http://{}/", listener.local_addr().unwrap()));
+    std::thread::spawn(move || {
+        let mut connection = listener.accept().unwrap().0;
+        connection.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n").unwrap();
+        let _ = connection.read_to_end(&mut Vec::new());
+    });
+    assert_eq!(open(&page).unwrap_err(), "the address is text/html, not an MP3 stream");
+}
+
+#[test]
+fn an_address_leads_to_other_places_on_its_server() {
+    let station = url("http://ma.lan:8097/web_broadcast/gta.v2.mp3?x=1");
+    assert_eq!(station.file_stem(), "gta.v2");
+    assert_eq!(url("http://ma.lan").file_stem(), "");
+    assert_eq!(station.at("/api").to_string(), "http://ma.lan:8097/api");
 }

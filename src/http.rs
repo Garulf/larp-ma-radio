@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Just enough HTTP to listen to a radio stream on the local network.
+//! Just enough HTTP to listen to a radio stream and ask short questions on the local network.
 
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -8,7 +8,9 @@ use std::str::FromStr;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_HEAD: u64 = 16 * 1024;
+const MAX_ANSWER: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StreamUrl {
@@ -53,6 +55,18 @@ impl fmt::Display for StreamUrl {
 }
 
 impl StreamUrl {
+    /// Another place on the same server.
+    pub fn at(&self, path: &str) -> Self {
+        Self { path: path.to_owned(), ..self.clone() }
+    }
+
+    /// The last part of the path, without its ending.
+    pub fn file_stem(&self) -> &str {
+        let path = self.path.split(['?', '#']).next().unwrap_or_default();
+        let file = path.rsplit('/').next().unwrap_or_default();
+        file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+    }
+
     fn server(&self) -> String {
         let host =
             if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
@@ -64,21 +78,57 @@ impl StreamUrl {
 pub struct Stream<R> {
     /// Audio bytes between two song titles, when the server sends titles.
     pub title_interval: Option<usize>,
+    content_type: Option<String>,
     pub body: BufReader<R>,
 }
 
 /// Connects and reads the answer's head. HTTP/1.0 keeps the server from chunking the audio.
 pub fn open(url: &StreamUrl) -> Result<Stream<TcpStream>, String> {
+    let stream = send(url, "GET", "Icy-MetaData: 1\r\n", &[], TIMEOUT)?;
+    match &stream.content_type {
+        Some(kind) if kind.starts_with("text/") => {
+            Err(format!("the address is {kind}, not an MP3 stream"))
+        }
+        _ => Ok(stream),
+    }
+}
+
+pub fn get(url: &StreamUrl) -> Result<Vec<u8>, String> {
+    read_answer(send(url, "GET", "", &[], ANSWER_TIMEOUT)?)
+}
+
+/// `token` must not have a line break in it.
+pub fn post_json(url: &StreamUrl, token: &str, body: &str) -> Result<Vec<u8>, String> {
+    let headers = format!(
+        "Authorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
+        body.len()
+    );
+    read_answer(send(url, "POST", &headers, body.as_bytes(), ANSWER_TIMEOUT)?)
+}
+
+fn read_answer(answer: Stream<TcpStream>) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    answer.body.take(MAX_ANSWER).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+fn send(
+    url: &StreamUrl,
+    method: &str,
+    headers: &str,
+    body: &[u8],
+    patience: Duration,
+) -> Result<Stream<TcpStream>, String> {
     let mut connection = connect(url)?;
     let request = format!(
-        "GET {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: larp-ma-radio\r\nIcy-MetaData: 1\r\n\r\n",
+        "{method} {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: larp-ma-radio\r\n{headers}\r\n",
         url.path,
         url.server()
     );
     connection
-        .set_read_timeout(Some(TIMEOUT))
+        .set_read_timeout(Some(patience))
         .and_then(|()| connection.set_write_timeout(Some(TIMEOUT)))
-        .and_then(|()| connection.write_all(request.as_bytes()))
+        .and_then(|()| connection.write_all(&[request.as_bytes(), body].concat()))
         .map_err(|error| error.to_string())?;
     read_head(connection)
 }
@@ -107,11 +157,11 @@ fn read_head<R: Read>(connection: R) -> Result<Stream<R>, String> {
         return Err(format!("the server answered {answer}"));
     }
 
-    let mut title_interval = None;
+    let (mut title_interval, mut content_type) = (None, None);
     loop {
         let line = read_line(&mut body, &mut allowance)?;
         if line.is_empty() {
-            return Ok(Stream { title_interval, body });
+            return Ok(Stream { title_interval, content_type, body });
         }
         let Some((name, value)) = line.split_once(':') else { continue };
         let value = value.trim();
@@ -120,9 +170,7 @@ fn read_head<R: Read>(connection: R) -> Result<Stream<R>, String> {
             "transfer-encoding" if value.eq_ignore_ascii_case("chunked") => {
                 return Err("the server insists on a chunked answer".to_owned());
             }
-            "content-type" if value.starts_with("text/") => {
-                return Err(format!("the address is {value}, not an MP3 stream"));
-            }
+            "content-type" => content_type = Some(value.to_owned()),
             _ => {}
         }
     }

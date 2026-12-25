@@ -15,8 +15,8 @@ fn main() {
 
     let (log, messages) = std::sync::mpsc::channel();
     let (scenes, deck) = (SceneBoard::default(), SharedDeck::default());
-    let mut player =
-        Player::new(list.stations, scenes.clone(), SharedDeck::clone(&deck), log.clone());
+    let stations = list.stations.into_iter().map(Into::into).collect();
+    let mut player = Player::new(stations, scenes.clone(), SharedDeck::clone(&deck), log.clone());
     std::thread::spawn(move || larp_ma_radio::output::run(deck, log));
 
     let car = CarRadio { station: Some(0), powered: true, position: [0.0; 3] };
