@@ -12,6 +12,11 @@ pub const STATION_CONSTRUCT: u64 = 0x198_4410;
 pub const STATION_INITIALIZE: u64 = 0x242_ecb0;
 pub const ENTITY_FROM_HANDLE: u64 = 0x35_0170;
 pub const RECEIVER_OF_ENTITY: u64 = 0x1be_5130;
+/// The station key, the volume and the switch of whatever a handle names: the player's headphones,
+/// a car or an object with a radio. The game's scripts ask these under the radio lock.
+pub const RADIO_STATION_OF: u64 = 0x4c0_8790;
+pub const RADIO_VOLUME_OF: u64 = 0x4c0_8830;
+pub const RADIO_IS_ON: u64 = 0x58c_bd30;
 pub const CAR_RADIO_CAN_PLAY: u64 = 0x512_35f0;
 pub const CAMERA_FRAME: u64 = 0x520_bd90;
 pub const APP_MANAGER_POINTER: u64 = 0x999_abd8;
@@ -30,7 +35,7 @@ const STATION_APPEND: u64 = 0x198_43c9;
 const UNLOCKED_QUERY: u64 = 0x4c0_8390;
 const STATION_LOOKUP: u64 = 0x533_5960;
 
-const SIGNATURES: [(&str, u64, &[u8]); 23] = [
+const SIGNATURES: [(&str, u64, &[u8]); 26] = [
     (
         "lock enter",
         LOCK_ENTER,
@@ -91,6 +96,30 @@ const SIGNATURES: [(&str, u64, &[u8]); 23] = [
         "receiver of entity",
         RECEIVER_OF_ENTITY,
         &[0x0f, 0xb6, 0x41, 0x30, 0x49, 0x89, 0xc8, 0x83, 0xf8, 0x02, 0x75, 0x08],
+    ),
+    (
+        "radio station of",
+        RADIO_STATION_OF,
+        &[
+            0x56, 0x57, 0x48, 0x83, 0xec, 0x58, 0x48, 0x89, 0xce, 0x48, 0x8b, 0x02, 0x48, 0x8b,
+            0x4a, 0x08,
+        ],
+    ),
+    (
+        "radio volume of",
+        RADIO_VOLUME_OF,
+        &[
+            0x56, 0x48, 0x83, 0xec, 0x50, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0x49, 0x08, 0x48, 0x89,
+            0x44, 0x24,
+        ],
+    ),
+    (
+        "radio is on",
+        RADIO_IS_ON,
+        &[
+            0x56, 0x53, 0x48, 0x83, 0xec, 0x58, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0x49, 0x08, 0x48,
+            0x89, 0x44,
+        ],
     ),
     ("receiver power", 0x4c0_83d2, &[0x8a, 0x80, 0xd7, 0x03, 0, 0]),
     ("receiver station", 0x4c0_87fe, &[0x48, 0x8b, 0x80, 0xc0, 0x01, 0, 0, 0x48, 0x85, 0xc0]),

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The running game, seen from a ViceHook script.
 
+use crate::radios::{NearbyRadios, radio_of};
 use larp_ma_radio::registry::Game;
-use larp_ma_radio::scene::{CarRadio, Scene};
+use larp_ma_radio::scene::{CarRadio, Portable, Scene};
 use larp_ma_radio::signatures::*;
 use std::ffi::c_void;
 use vicehook::natives::{AUDIO, ENTITY, PED, PLAYER};
@@ -40,6 +41,9 @@ struct Camera([[f32; 4]; 4]);
 pub struct LiveGame {
     base: u64,
     last_car: Option<Entity>,
+    nearby: NearbyRadios,
+    /// Everything that is on one of our stations now, with that station.
+    on_air: Vec<(Entity, usize)>,
 }
 
 impl LiveGame {
@@ -51,19 +55,17 @@ impl LiveGame {
         }
         match first_mismatch(read_memory, base) {
             Some(name) => Err(format!("game code differs: {name}")),
-            None => Ok(Self { base, last_car: None }),
+            None => Ok(Self {
+                base,
+                last_car: None,
+                nearby: NearbyRadios::default(),
+                on_air: Vec::new(),
+            }),
         }
     }
 
     pub fn lock_radio(&self) -> RadioLock {
-        let object = (self.base + LOCK_OBJECT) as *mut c_void;
-        // SAFETY: `attach` checked the code at both addresses, and this is the game's radio lock.
-        unsafe {
-            let enter: LockRoutine = std::mem::transmute(self.base + LOCK_ENTER);
-            let leave: LockRoutine = std::mem::transmute(self.base + LOCK_LEAVE);
-            enter(object);
-            RadioLock { leave, object }
-        }
+        RadioLock::enter(self.base)
     }
 
     /// The tuned station's index and its name hash.
@@ -76,9 +78,10 @@ impl LiveGame {
         AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS()
     }
 
-    /// The car the player is in or was last in.
-    pub fn car(&self) -> Option<Entity> {
-        self.last_car
+    /// The player, cars and objects whose radio is on a station of ours.
+    pub fn listening_to(&self, station: usize) -> Vec<Entity> {
+        let tuned = self.on_air.iter().filter(|(_, on)| *on == station);
+        tuned.map(|(entity, _)| *entity).collect()
     }
 
     pub fn settings(&self) -> Settings {
@@ -97,16 +100,33 @@ impl LiveGame {
             self.last_car = flag(DOES_PLAYER_VEH_HAVE_RADIO, &[]).then_some(car);
         }
         self.last_car = self.last_car.filter(|car| flag(DOES_ENTITY_EXIST, &[car]));
+        let car = self.last_car.map(|car| {
+            let (key, powered) = self.receiver(car).unwrap_or_default();
+            CarRadio { station: station_of(key), powered, position: place_of(car) }
+        });
+        let headphones = radio_of(self.base, ped).and_then(|radio| station_of(radio.key));
+        let player = place_of(ped);
+        let mut around = self.nearby.look(self.base, player);
+        around.retain(|(_, radio)| station_of(radio.key).is_some());
+        let portable = around.first().and_then(|(object, radio)| {
+            let station = station_of(radio.key)?;
+            Some(Portable { station, volume: radio.volume, position: place_of(*object) })
+        });
+        let car_station = car.filter(|car| car.powered).and_then(|car| car.station);
+        self.on_air = Vec::from_iter(self.last_car.zip(car_station));
+        self.on_air.extend(headphones.map(|station| (ped, station)));
+        self.on_air.extend(
+            around.iter().filter_map(|(object, radio)| Some((*object, station_of(radio.key)?))),
+        );
         let camera = self.camera();
         Some(Scene {
             seated,
             retuning: flag(IS_RADIO_RETUNING, &[]),
             tuned: station_of(self.tuned_station().1),
-            car: self.last_car.map(|car| {
-                let (key, powered) = self.receiver(car).unwrap_or_default();
-                CarRadio { station: station_of(key), powered, position: place_of(car) }
-            }),
-            player: place_of(ped),
+            car,
+            headphones,
+            portable,
+            player,
             camera: xyz(camera.0[3]),
             camera_right: xyz(camera.0[0]),
             speech: flag(IS_ANY_CONVERSATION_PLAYING, &[&false]),
@@ -216,9 +236,24 @@ pub struct RadioLock {
     object: *mut c_void,
 }
 
+impl RadioLock {
+    /// `base` is where the game that `LiveGame` checked is loaded.
+    pub fn enter(base: u64) -> Self {
+        let object = (base + LOCK_OBJECT) as *mut c_void;
+        // SAFETY: `LiveGame::attach` checked the code at both addresses, and this is the game's
+        // radio lock.
+        unsafe {
+            let enter: LockRoutine = std::mem::transmute(base + LOCK_ENTER);
+            let leave: LockRoutine = std::mem::transmute(base + LOCK_LEAVE);
+            enter(object);
+            Self { leave, object }
+        }
+    }
+}
+
 impl Drop for RadioLock {
     fn drop(&mut self) {
-        // SAFETY: `lock_radio` entered this lock on this thread.
+        // SAFETY: `enter` entered this lock on this thread.
         unsafe { (self.leave)(self.object) }
     }
 }

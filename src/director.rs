@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Decides which station to be connected to and how loud it is.
 
-use crate::scene::Audible;
+use crate::scene::{Audible, Sound};
 use std::time::{Duration, Instant};
 
 /// Passing a station on the way to another must not open a connection.
@@ -13,7 +13,7 @@ const LINGER: Duration = Duration::from_secs(5);
 pub struct Target {
     pub left: f32,
     pub right: f32,
-    pub in_cabin: bool,
+    pub sound: Sound,
 }
 
 #[derive(Default)]
@@ -40,8 +40,8 @@ impl Director {
         }
         self.candidate = None;
         self.connected = Some(heard.station);
-        let Audible { left, right, in_cabin, .. } = heard;
-        (self.connected, Target { left, right, in_cabin })
+        let Audible { left, right, sound, .. } = heard;
+        (self.connected, Target { left, right, sound })
     }
 
     fn settled_on(&mut self, station: usize, now: Instant) -> bool {

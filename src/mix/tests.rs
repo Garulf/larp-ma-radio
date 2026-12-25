@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::scene::Sound;
 use std::f32::consts::TAU;
 
-const CABIN: Target = Target { left: 1.0, right: 1.0, in_cabin: true };
-const OUTSIDE: Target = Target { left: 1.0, right: 1.0, in_cabin: false };
+const CABIN: Target = Target { left: 1.0, right: 1.0, sound: Sound::Clear };
+const OUTSIDE: Target = Target { left: 1.0, right: 1.0, sound: Sound::Muffled };
+const OPEN: Target = Target { left: 1.0, right: 1.0, sound: Sound::Open };
 
 fn tone(rate: u32, hertz: f32, level: f32, seconds: f32) -> AudioBuffer {
     let mut buffer = AudioBuffer::default();
@@ -67,6 +69,31 @@ fn outside_loses_its_treble_like_the_original_stations() {
 }
 
 #[test]
+fn a_portable_radio_keeps_more_treble_than_a_parked_car() {
+    let (open, parked) = (steady(5600.0, 0.2, OPEN), steady(5600.0, 0.2, OUTSIDE));
+    assert!(open > 2.0 * parked, "{open} and {parked}");
+}
+
+#[test]
+fn a_portable_radio_sounds_like_the_original_stations_on_one() {
+    // On "Medium", straight ahead.
+    const AHEAD: Target = Target { left: 0.53, right: 0.53, sound: Sound::Open };
+    let lost = |hertz| 20.0 * (steady(hertz, 0.2, CABIN) / steady(hertz, 0.2, AHEAD)).log10();
+    assert!((13.0..17.0).contains(&lost(45.0)), "{} dB at 45 Hz", lost(45.0));
+    assert!((6.0..10.0).contains(&lost(85.0)), "{} dB at 85 Hz", lost(85.0));
+    assert!((2.0..4.5).contains(&lost(500.0)), "{} dB at 500 Hz", lost(500.0));
+    assert!((3.0..7.0).contains(&lost(5600.0)), "{} dB at 5600 Hz", lost(5600.0));
+}
+
+#[test]
+fn a_portable_radio_has_one_speaker() {
+    let mut audio = AudioBuffer::default();
+    audio.push(48000, &vec![[0.2, -0.2]; 48000 * 2]);
+    let out = render(&mut Mixer::new(48000), &mut audio, OPEN, 1.5);
+    assert!(rms(&out[48000..]) < 0.001, "opposite sides cancel out");
+}
+
+#[test]
 fn quiet_and_loud_stations_come_closer_together() {
     let (quiet, loud) = (steady(500.0, 0.1, CABIN), steady(500.0, 0.4, CABIN));
     assert!(loud / quiet < 2.0, "{quiet} and {loud}");
@@ -75,7 +102,7 @@ fn quiet_and_loud_stations_come_closer_together() {
 #[test]
 fn it_never_clips() {
     let mut audio = tone(44100, 300.0, 1.5, 3.0);
-    let full = Target { left: 2.0, right: 2.0, in_cabin: true };
+    let full = Target { left: 2.0, right: 2.0, sound: Sound::Clear };
     let out = render(&mut Mixer::new(48000), &mut audio, full, 2.0);
     let peak = out.iter().flatten().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
     assert!(peak <= 0.98 && peak > 0.5, "{peak}");

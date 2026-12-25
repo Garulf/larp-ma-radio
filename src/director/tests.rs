@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-const SILENCE: Target = Target { left: 0.0, right: 0.0, in_cabin: false };
-const CABIN: Target = Target { left: 1.0, right: 1.0, in_cabin: true };
+const SILENCE: Target = Target { left: 0.0, right: 0.0, sound: Sound::Muffled };
+const CABIN: Target = Target { left: 1.0, right: 1.0, sound: Sound::Clear };
 
 fn station(station: usize) -> Option<Audible> {
-    Some(Audible { station, left: 1.0, right: 1.0, in_cabin: true })
+    Some(Audible { station, left: 1.0, right: 1.0, sound: Sound::Clear })
 }
 
 struct Drive {

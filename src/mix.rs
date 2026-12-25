@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Turns a station's audio into what a car radio sounds like, at the sound device's rate.
+//! Turns a station's audio into what a radio in the game sounds like, at the sound device's rate.
 //!
 //! The levels and the muffling are matched to recordings of the game's own stations.
 
 use crate::buffer::AudioBuffer;
 use crate::decode::Frame;
 use crate::director::Target;
+use crate::scene::Sound;
 use std::f32::consts::TAU;
 
 const CABIN_LEVEL: f32 = 0.36;
-const OUTSIDE_LEVEL: f32 = 0.4;
-const OUTSIDE_CUTOFF_HZ: f32 = 2300.0;
+const PARKED_LEVEL: f32 = 0.4;
+const PARKED_CUTOFF_HZ: f32 = 2300.0;
+const PORTABLE_LEVEL: f32 = 0.45;
+const PORTABLE_CUTOFF_HZ: f32 = 14000.0;
+const PORTABLE_BASS_HZ: f32 = 75.0;
 const FADE_SECONDS: f32 = 0.17;
 const LOUDNESS: f32 = 0.126;
 const LOUDNESS_SECONDS: f32 = 4.0;
@@ -25,6 +29,8 @@ pub struct Mixer {
     gain: Frame,
     cabin: f32,
     muffled: [f32; 2],
+    portable: f32,
+    bass: [f32; 2],
     power: f32,
 }
 
@@ -36,6 +42,8 @@ impl Mixer {
             gain: [0.0; 2],
             cabin: 0.0,
             muffled: [0.0; 2],
+            portable: 0.0,
+            bass: [0.0; 2],
             power: 0.0,
         }
     }
@@ -49,17 +57,29 @@ impl Mixer {
             None => out.fill([0.0; 2]),
         }
         let loudness = self.follow_loudness(out);
-        let level = if target.in_cabin { CABIN_LEVEL } else { OUTSIDE_LEVEL };
+        let (level, cutoff) = match target.sound {
+            Sound::Clear => (CABIN_LEVEL, PARKED_CUTOFF_HZ),
+            Sound::Muffled => (PARKED_LEVEL, PARKED_CUTOFF_HZ),
+            Sound::Open => (PORTABLE_LEVEL, PORTABLE_CUTOFF_HZ),
+        };
         let goal = [target.left * level, target.right * level];
-        let cabin_goal = f32::from(u8::from(target.in_cabin));
+        let cabin_goal = f32::from(u8::from(target.sound == Sound::Clear));
+        let portable_goal = f32::from(u8::from(target.sound == Sound::Open));
         let fade = self.blend_per_frame(FADE_SECONDS);
-        let muffle = 1.0 - (-TAU * OUTSIDE_CUTOFF_HZ * self.seconds_per_frame).exp();
+        let muffle = self.blend_at(cutoff);
+        let thin = self.blend_at(PORTABLE_BASS_HZ);
 
         for frame in &mut *out {
             self.cabin += (cabin_goal - self.cabin) * fade;
             self.muffled[0] += ((frame[0] + frame[1]) * 0.5 - self.muffled[0]) * muffle;
             self.muffled[1] += (self.muffled[0] - self.muffled[1]) * muffle;
-            let muffled = self.muffled[1];
+            let mut thinned = self.muffled[1];
+            for bass in &mut self.bass {
+                *bass += (thinned - *bass) * thin;
+                thinned -= *bass;
+            }
+            self.portable += (portable_goal - self.portable) * fade;
+            let muffled = self.muffled[1] + (thinned - self.muffled[1]) * self.portable;
             for side in 0..2 {
                 self.gain[side] += (goal[side] - self.gain[side]) * fade;
                 if goal[side] == 0.0 && self.gain[side] < INAUDIBLE {
@@ -87,6 +107,10 @@ impl Mixer {
             return 1.0;
         }
         (LOUDNESS / self.power.sqrt()).clamp(LOUDNESS_RANGE[0], LOUDNESS_RANGE[1])
+    }
+
+    fn blend_at(&self, cutoff_hz: f32) -> f32 {
+        self.blend_per_frame(1.0 / (TAU * cutoff_hz))
     }
 
     fn blend_per_frame(&self, seconds: f32) -> f32 {

@@ -6,4 +6,6 @@ mod now_playing;
 #[cfg(windows)]
 mod plugin;
 #[cfg(windows)]
+mod radios;
+#[cfg(windows)]
 mod wheel_look;

@@ -10,10 +10,10 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How old the last look at the game may be before the music stops. The cabin gets longer, since
-/// a slow frame there should not interrupt it.
-const STALE_OUTSIDE: Duration = Duration::from_millis(400);
-const STALE_IN_CABIN: Duration = Duration::from_millis(2500);
+/// How old the last look at the game may be before the music stops. The cabin and headphones get
+/// longer, since a slow frame should not interrupt them.
+const STALE_AROUND: Duration = Duration::from_millis(400);
+const STALE_IN_THE_EARS: Duration = Duration::from_millis(2500);
 const UNDER_SPEECH: f32 = 0.48;
 const UNDER_CINEMATIC: f32 = 0.35;
 
@@ -28,7 +28,8 @@ impl SceneBoard {
 
     fn fresh(&self, now: Instant) -> Option<Scene> {
         let (seen, scene) = (*self.0.lock().unwrap())?;
-        let limit = if scene.seated { STALE_IN_CABIN } else { STALE_OUTSIDE };
+        let close = scene.seated || scene.headphones.is_some();
+        let limit = if close { STALE_IN_THE_EARS } else { STALE_AROUND };
         (now.saturating_duration_since(seen) <= limit).then_some(scene)
     }
 }
@@ -82,7 +83,7 @@ impl Player {
             target: Target {
                 left: target.left * level,
                 right: target.right * level,
-                in_cabin: target.in_cabin,
+                sound: target.sound,
             },
         };
     }

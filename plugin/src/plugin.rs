@@ -68,11 +68,12 @@ fn run() {
             let station_of = |key| keys.iter().position(|station| station.key == key);
             if let Some(scene) = game.look(station_of) {
                 scenes.post(Instant::now(), scene);
-                let tuned = scene.car.filter(|car| car.powered).and_then(|car| car.station);
-                let song = deck.lock().unwrap().song.clone();
-                let song = song.filter(|(station, _)| tuned == Some(*station));
+                let playing = deck.lock().unwrap().song.clone();
                 if let Some(now_playing) = &mut now_playing {
-                    now_playing.show(game.car().zip(song.map(|(_, song)| song)));
+                    match playing {
+                        Some((station, song)) => now_playing.show(game.listening_to(station), song),
+                        None => now_playing.show_nothing(),
+                    }
                 }
             }
         }
