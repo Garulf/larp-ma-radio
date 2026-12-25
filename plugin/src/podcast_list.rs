@@ -4,7 +4,9 @@
 use crate::hook::Original;
 use crate::live_game::read_memory;
 use larp_ma_radio::podcast_page::{Entry, Refusal, ScriptMemory, append, has_free_block, types};
-use larp_ma_radio::signatures::{FIND_METHOD, Function, NEW_ARRAY, NEW_OBJECT, TAKE_MEMORY};
+use larp_ma_radio::signatures::{
+    ALL_OBJECTS, ALL_OBJECTS_SIZE, FIND_METHOD, Function, NEW_ARRAY, NEW_OBJECT, TAKE_MEMORY,
+};
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
@@ -14,12 +16,10 @@ use windows_sys::Win32::Foundation::HMODULE;
 
 /// The game passes the address of this place in the script's module along with a new object.
 const PASSED_ALONG: u64 = 0x45_c698;
-/// The scripts' memory: 16 MB, of which new objects take up 2 MB somewhere, and a list with a byte
-/// for every 512 bytes that may point from an old object to a new one.
+/// Of the scripts' memory, new objects take up 2 MB somewhere. A list has a byte for every 512
+/// bytes that may point from an old object to a new one.
 const NEW_OBJECTS: u64 = 0xabc_e178;
 const NEW_OBJECTS_SIZE: u64 = 0x20_0000;
-const ALL_OBJECTS: u64 = 0xabc_e1e8;
-const ALL_OBJECTS_SIZE: u64 = 0x100_0000;
 const MARKS: u64 = 0xabc_e1f8;
 
 type MakeObject = unsafe extern "system" fn(*mut u64, u64, u64, u64) -> u64;

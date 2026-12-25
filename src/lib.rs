@@ -22,3 +22,4 @@ pub mod speaker;
 pub mod station;
 pub mod tape;
 pub mod tiles;
+pub mod wheel_window;

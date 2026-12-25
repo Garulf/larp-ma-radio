@@ -4,6 +4,7 @@
 //! station are answered from the tape.
 
 use crate::hook::Original;
+use crate::script_call::{Call, Native, ask};
 use larp_ma_radio::podcast_page::{KEPT, put_into_lookup};
 use larp_ma_radio::podcasts::STATION;
 use larp_ma_radio::signatures::*;
@@ -12,18 +13,6 @@ use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HMODULE;
-
-/// How a script calls the game. Each argument and answer takes eight bytes. A negative count asks
-/// the function for its name instead.
-#[repr(C)]
-struct Call {
-    arguments: *const u64,
-    answers: *mut u64,
-    argument_count: i32,
-    answer_count: i32,
-}
-
-type Native = unsafe extern "system" fn(&Call);
 
 static TAPE: OnceLock<Arc<Tape>> = OnceLock::new();
 
@@ -66,40 +55,7 @@ pub fn end_the_games_episode() {
     }
 }
 
-/// The game's own answer, as a script would get it.
-fn ask(original: &Original, arguments: &[u32]) -> u32 {
-    let arguments: Vec<u64> = arguments.iter().map(|bits| u64::from(*bits)).collect();
-    let mut answer = 0;
-    let argument_count = arguments.len() as i32;
-    let call = Call {
-        arguments: arguments.as_ptr(),
-        answers: &mut answer,
-        argument_count,
-        answer_count: 1,
-    };
-    call.hand_on(original);
-    answer as u32
-}
-
 impl Call {
-    /// The arguments' bits, unless this is not a real call.
-    fn arguments<const N: usize>(&self) -> Option<[u64; N]> {
-        let enough = usize::try_from(self.argument_count).is_ok_and(|count| count >= N);
-        // SAFETY: the script passes as many arguments as it says.
-        enough.then(|| unsafe { self.arguments.cast::<[u64; N]>().read_unaligned() })
-    }
-
-    fn answer(&self, bits: u32) {
-        // SAFETY: only called for functions that have an answer, for which the script has room.
-        unsafe { self.answers.write_unaligned(bits.into()) }
-    }
-
-    fn hand_on(&self, original: &Original) {
-        let Some(original) = original.get() else { return };
-        // SAFETY: this is the game's function as it was, with the script's own call.
-        unsafe { std::mem::transmute::<*mut c_void, Native>(original)(self) }
-    }
-
     fn put_into_lookup(&self, asked: u32, on: u32) -> bool {
         // SAFETY: the arguments are on the script's stack, above what the calling method keeps.
         // Only one method asks this, and it keeps more than that.

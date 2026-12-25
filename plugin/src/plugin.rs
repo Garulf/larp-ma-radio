@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::live_game::{LiveGame, Settings};
 use crate::now_playing::NowPlaying;
-use crate::{pictures, podcast_calls, podcast_list, wheel_look};
+use crate::{pictures, podcast_calls, podcast_list, wheel_look, wheel_slots};
 use larp_ma_radio::config::{self, Config, KEY_FILE, TOKEN_FILE};
 use larp_ma_radio::jukebox::Jukebox;
 use larp_ma_radio::music_assistant::Server;
@@ -70,6 +70,9 @@ fn run() {
     if !pictures::attach(module) {
         log("the stations have no pictures: the game's code differs");
         tiles.clear();
+    }
+    if !wheel_slots::attach(module) {
+        log("the wheel shows wrong pictures if there are many stations: the game's code differs");
     }
     stations.extend(tape.clone().map(Station::podcasts));
     let jukebox = Jukebox::start(server, reception.clone(), Sender::clone(&say));

@@ -2,6 +2,7 @@
 //! The running game, seen from a ViceHook script.
 
 use crate::radios::{NearbyRadios, radio_of};
+use crate::wheel_slots;
 use larp_ma_radio::approach::{Browsing, GamePace, nearby};
 use larp_ma_radio::registry::Game;
 use larp_ma_radio::scene::{CarRadio, Portable, Scene};
@@ -80,7 +81,7 @@ impl LiveGame {
     }
 
     pub fn unlocked_count(&self) -> i32 {
-        AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS()
+        wheel_slots::unlocked_count()
     }
 
     /// The player, cars and objects whose radio is on a station of ours.
@@ -331,7 +332,7 @@ fn read_array<const N: usize>(address: u64) -> Option<[u8; N]> {
     read_memory(address, &mut bytes).then_some(bytes)
 }
 
-fn read_pointer(address: u64) -> Option<u64> {
+pub fn read_pointer(address: u64) -> Option<u64> {
     read_array(address).map(u64::from_le_bytes).filter(|pointer| *pointer != 0)
 }
 

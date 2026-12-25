@@ -23,6 +23,9 @@ pub const APP_MANAGER_POINTER: u64 = 0x999_abd8;
 pub const APP_STATE_GETTER: u64 = 0x4df_8430;
 pub const RADIO_VOLUME: u64 = 0x9f1_5e98;
 pub const MASTER_VOLUME: u64 = 0x9f1_5eac;
+/// Where the scripts' memory is, and its size.
+pub const ALL_OBJECTS: u64 = 0xabc_e1e8;
+pub const ALL_OBJECTS_SIZE: u64 = 0x100_0000;
 /// A function of the game's and the code it starts with.
 #[derive(Clone, Copy)]
 pub struct Function {
@@ -59,6 +62,13 @@ pub const CREATE_TEXTURE: Function = function(0x520_4e60, 0xe94b7014fbcccccccccc
 /// artist under a station's name.
 pub const SONG_QUERY: Function = function(0x4c0_bbd0, 0x5648_83ec_5048_8b01_488b_4908_4889_4424);
 pub const ARTIST_QUERY: Function = function(0x4c0_bd00, 0x5648_83ec_5048_8b01_488b_4908_4889_4424);
+/// What the wheel's script asks for its tiles: how many stations there are, each one's key and, by
+/// key, the name and picture. Then the station a radio is on and tuning it, both called by scripts.
+pub const STATION_COUNT: Function = function(0x4bf_4630, 0x5657_4883_ec28_8379_1000_4889_ce78_2b48);
+pub const STATION_KEY: Function = function(0x4bf_4a40, 0x5657_5348_83ec_3083_7910_0048_89ce_7843);
+pub const STATION_LOOK: Function = function(0x4bf_49f0, 0x5657_4883_ec28_8379_1000_4889_ce78_2b48);
+pub const TUNED_TO: Function = function(0x4bf_40d0, 0x5657_5348_83ec_4083_7910_0048_89ce_784e);
+pub const TUNE: Function = function(0x4bf_8a80, 0x5657_4883_ec38_8379_1000_4889_ce78_3f48);
 /// The rest is for podcasts.
 /// The first two are the game's side of its scripts: making an object and finding a method.
 pub const NEW_OBJECT: Function = function(0x7c_d470, 0x5657_5348_83ec_3048_8d5c_2428_4889_ce48);
