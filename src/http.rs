@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Just enough HTTP to listen to a radio stream and ask short questions on the local network.
+//! Just enough HTTP to ask short questions on the local network.
 
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -8,18 +8,19 @@ use std::str::FromStr;
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+/// Music Assistant only answers once a song plays, which can take a streaming service this long.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_HEAD: u64 = 16 * 1024;
 const MAX_ANSWER: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StreamUrl {
+pub struct Address {
     host: String,
     port: u16,
     path: String,
 }
 
-impl FromStr for StreamUrl {
+impl FromStr for Address {
     type Err = &'static str;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
@@ -48,23 +49,22 @@ impl FromStr for StreamUrl {
     }
 }
 
-impl fmt::Display for StreamUrl {
+impl fmt::Display for Address {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "http://{}{}", self.server(), self.path)
     }
 }
 
-impl StreamUrl {
+impl Address {
     /// Another place on the same server.
     pub fn at(&self, path: &str) -> Self {
         Self { path: path.to_owned(), ..self.clone() }
     }
 
-    /// The last part of the path, without its ending.
-    pub fn file_stem(&self) -> &str {
-        let path = self.path.split(['?', '#']).next().unwrap_or_default();
-        let file = path.rsplit('/').next().unwrap_or_default();
-        file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+    /// Another service on the same machine.
+    pub fn beside(&self, scheme: &str, port: u16, path: &str) -> String {
+        let place = Self { port, ..self.at(path) };
+        format!("{scheme}://{}{path}", place.server())
     }
 
     fn server(&self) -> String {
@@ -74,51 +74,35 @@ impl StreamUrl {
     }
 }
 
-#[derive(Debug)]
-pub struct Stream<R> {
-    /// Audio bytes between two song titles, when the server sends titles.
-    pub title_interval: Option<usize>,
-    content_type: Option<String>,
-    pub body: BufReader<R>,
+/// What a server answered. The body also tells the reason if it is not OK.
+#[derive(Debug, PartialEq)]
+pub struct Answer {
+    /// Three digits.
+    pub status: String,
+    pub body: Vec<u8>,
 }
 
-/// Connects and reads the answer's head. HTTP/1.0 keeps the server from chunking the audio.
-pub fn open(url: &StreamUrl) -> Result<Stream<TcpStream>, String> {
-    let stream = send(url, "GET", "Icy-MetaData: 1\r\n", &[], TIMEOUT)?;
-    match &stream.content_type {
-        Some(kind) if kind.starts_with("text/") => {
-            Err(format!("the address is {kind}, not an MP3 stream"))
-        }
-        _ => Ok(stream),
+impl Answer {
+    pub fn is_ok(&self) -> bool {
+        self.status == "200"
     }
 }
 
-pub fn get(url: &StreamUrl) -> Result<Vec<u8>, String> {
-    read_answer(send(url, "GET", "", &[], ANSWER_TIMEOUT)?)
+pub fn get(url: &Address) -> Result<Answer, String> {
+    send(url, "GET", "", &[])
 }
 
 /// `token` must not have a line break in it.
-pub fn post_json(url: &StreamUrl, token: &str, body: &str) -> Result<Vec<u8>, String> {
+pub fn post_json(url: &Address, token: &str, body: &str) -> Result<Answer, String> {
     let headers = format!(
         "Authorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n",
         body.len()
     );
-    read_answer(send(url, "POST", &headers, body.as_bytes(), ANSWER_TIMEOUT)?)
+    send(url, "POST", &headers, body.as_bytes())
 }
 
-fn read_answer(answer: Stream<TcpStream>) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    answer.body.take(MAX_ANSWER).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
-    Ok(bytes)
-}
-
-fn send(
-    url: &StreamUrl,
-    method: &str,
-    headers: &str,
-    body: &[u8],
-    patience: Duration,
-) -> Result<Stream<TcpStream>, String> {
+/// Asks by HTTP/1.0, which keeps the server from chunking the answer.
+fn send(url: &Address, method: &str, headers: &str, body: &[u8]) -> Result<Answer, String> {
     let mut connection = connect(url)?;
     let request = format!(
         "{method} {} HTTP/1.0\r\nHost: {}\r\nUser-Agent: larp-ma-radio\r\n{headers}\r\n",
@@ -126,14 +110,14 @@ fn send(
         url.server()
     );
     connection
-        .set_read_timeout(Some(patience))
+        .set_read_timeout(Some(ANSWER_TIMEOUT))
         .and_then(|()| connection.set_write_timeout(Some(TIMEOUT)))
         .and_then(|()| connection.write_all(&[request.as_bytes(), body].concat()))
         .map_err(|error| error.to_string())?;
-    read_head(connection)
+    read_answer(connection)
 }
 
-fn connect(url: &StreamUrl) -> Result<TcpStream, String> {
+fn connect(url: &Address) -> Result<TcpStream, String> {
     let addresses = (url.host.as_str(), url.port).to_socket_addrs().map_err(|e| e.to_string())?;
     let mut problem = "the server name has no address".to_owned();
     for address in addresses {
@@ -145,35 +129,27 @@ fn connect(url: &StreamUrl) -> Result<TcpStream, String> {
     Err(problem)
 }
 
-fn read_head<R: Read>(connection: R) -> Result<Stream<R>, String> {
-    let mut body = BufReader::new(connection);
+fn read_answer(connection: impl Read) -> Result<Answer, String> {
+    let mut reader = BufReader::new(connection);
     let mut allowance = MAX_HEAD;
-    let status = read_line(&mut body, &mut allowance)?;
-    let (protocol, answer) = status.split_once(' ').unwrap_or((&status, ""));
-    if !protocol.starts_with("HTTP/") && protocol != "ICY" {
-        return Err("the server does not speak HTTP".to_owned());
-    }
-    if answer.split(' ').next() != Some("200") {
-        return Err(format!("the server answered {answer}"));
-    }
-
-    let (mut title_interval, mut content_type) = (None, None);
+    let first = read_line(&mut reader, &mut allowance)?;
+    let status = match first.split(' ').collect::<Vec<_>>()[..] {
+        [protocol, status, ..] if protocol.starts_with("HTTP/") => status.to_owned(),
+        _ => return Err("the server does not speak HTTP".to_owned()),
+    };
     loop {
-        let line = read_line(&mut body, &mut allowance)?;
+        let line = read_line(&mut reader, &mut allowance)?;
         if line.is_empty() {
-            return Ok(Stream { title_interval, content_type, body });
+            break;
         }
-        let Some((name, value)) = line.split_once(':') else { continue };
-        let value = value.trim();
-        match name.to_ascii_lowercase().as_str() {
-            "icy-metaint" => title_interval = value.parse().ok(),
-            "transfer-encoding" if value.eq_ignore_ascii_case("chunked") => {
-                return Err("the server insists on a chunked answer".to_owned());
-            }
-            "content-type" => content_type = Some(value.to_owned()),
-            _ => {}
+        let line = line.to_ascii_lowercase();
+        if line.starts_with("transfer-encoding:") && line.ends_with("chunked") {
+            return Err("the server insists on a chunked answer".to_owned());
         }
     }
+    let mut body = Vec::new();
+    reader.take(MAX_ANSWER).read_to_end(&mut body).map_err(|error| error.to_string())?;
+    Ok(Answer { status, body })
 }
 
 fn read_line(body: &mut impl BufRead, allowance: &mut u64) -> Result<String, String> {

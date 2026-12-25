@@ -1,136 +1,164 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The whole path from a station on the network to sound, against a small server that answers the
-//! way Web Broadcast does.
+//! The whole path from the radio in the game to sound, against a small server that does what Music
+//! Assistant does with the game's speaker.
 
-use larp_ma_radio::config::parse;
 use larp_ma_radio::director::Target;
+use larp_ma_radio::jukebox::Jukebox;
 use larp_ma_radio::mix::Mixer;
-use larp_ma_radio::music_assistant::{Jukebox, Playlist, Server as MusicAssistant};
+use larp_ma_radio::music_assistant::Server as Api;
 use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
 use larp_ma_radio::podcasts::{Episode, Show};
+use larp_ma_radio::reception::{Place, Reception};
 use larp_ma_radio::scene::{CarRadio, Scene};
+use larp_ma_radio::song::Song;
 use larp_ma_radio::station::Station;
-use larp_ma_radio::station_stream::StationStream;
 use larp_ma_radio::tape::Tape;
+use serde_json::{Value, json};
+use std::f32::consts::TAU;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::net::{TcpListener, TcpStream};
+use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-const TONE: &[u8] = include_bytes!("data/tone-440.mp3");
-const TITLE_INTERVAL: usize = 1024;
 const PATIENCE: Duration = Duration::from_secs(8);
-/// Well below the test tone in the cabin (0.06) and beside the car (0.03), well above silence.
+/// Well below the test tone in the cabin and beside the car, well above silence.
 const AUDIBLE: f32 = 0.015;
+const RATE: u32 = 48000;
 
-/// Repeats a tone to every listener, at the speed it plays.
+/// The stations of most tests, by their place.
+const RADIO: usize = 0;
+const VOID: usize = 1;
+const BASS: usize = 2;
+const PODCASTS: usize = 3;
+
+const FIRST: u32 = 1;
+const SECOND: u32 = 2;
+
+/// Plays a tone on the speaker for whatever is in the queue.
+#[derive(Clone)]
 struct Server {
-    address: SocketAddr,
-    requests: Receiver<String>,
-    stop: Arc<Mutex<Vec<TcpStream>>>,
+    reception: Reception,
+    queue: Arc<Mutex<Queue>>,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    holds: Option<String>,
+    seconds: f32,
+    since: Option<Instant>,
 }
 
 impl Server {
-    fn start() -> Self {
-        Self::on(TcpListener::bind("127.0.0.1:0").unwrap())
-    }
-
-    fn on(listener: TcpListener) -> Self {
-        let address = listener.local_addr().unwrap();
-        let (report, requests) = channel();
-        let connections: Arc<Mutex<Vec<TcpStream>>> = Arc::default();
-        let stop = Arc::clone(&connections);
+    fn start() -> (Self, Api) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
+        let server =
+            Self { reception: Reception::default(), queue: Arc::default(), asked: Arc::default() };
+        server.reception.connected("key".to_owned());
+        let answering = server.clone();
         thread::spawn(move || {
             for connection in listener.incoming().flatten() {
-                connections.lock().unwrap().push(connection.try_clone().unwrap());
-                let report = report.clone();
-                thread::spawn(move || serve(connection, &report));
+                answering.answer(connection);
             }
         });
-        Self { address, requests, stop }
+        (server, Api::new(address, "token").unwrap())
     }
 
-    fn station(&self, name: &str) -> Station {
-        let line = format!("{name} = http://{}/web_broadcast/{name}.mp3", self.address);
-        parse(&line).stations.remove(0).into()
+    fn answer(&self, mut connection: TcpStream) {
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            connection.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap();
+        let length = head.split("Content-Length: ").nth(1).unwrap().lines().next().unwrap();
+        let mut question = vec![0; length.parse().unwrap()];
+        connection.read_exact(&mut question).unwrap();
+        let question: Value = serde_json::from_slice(&question).unwrap();
+        let (status, answer) = match self.carry_out(&question) {
+            Some(answer) => (200, answer),
+            None => (404, json!({"details": "No such thing."})),
+        };
+        write!(connection, "HTTP/1.0 {status} X\r\n\r\n{answer}").unwrap();
     }
 
-    fn hang_up(&self) {
-        for connection in self.stop.lock().unwrap().drain(..) {
-            let _ = connection.shutdown(std::net::Shutdown::Both);
+    fn carry_out(&self, question: &Value) -> Option<Value> {
+        let (command, args) = (question["command"].as_str().unwrap(), &question["args"]);
+        let mut queue = self.queue.lock().unwrap();
+        let note = |text: String| self.asked.lock().unwrap().push(text);
+        match command {
+            "players/all" => {
+                return Some(json!([{"player_id": "pl1", "protocols": [{"protocol_id": "key"}]}]));
+            }
+            "player_queues/get" => {
+                let state = if queue.since.is_some() { "playing" } else { "paused" };
+                let source = queue.holds.as_ref().map(|uri| json!({"uri": uri}));
+                return Some(json!({"state": state, "sources": Vec::from_iter(source)}));
+            }
+            "music/item_by_uri" => return Some(json!({"resume_position_ms": 60_000})),
+            "player_queues/play_media" => {
+                let uri = args["media"].as_str().unwrap();
+                note(format!("play {uri}"));
+                if uri == "missing" {
+                    return None;
+                }
+                queue.holds = Some(uri.to_owned());
+                queue.seconds = 0.0;
+                self.play(&mut queue);
+            }
+            "player_queues/seek" => {
+                note(format!("seek {}", args["position"]));
+                queue.seconds = args["position"].as_f64().unwrap() as f32;
+                self.play(&mut queue);
+            }
+            "player_queues/play" => {
+                note("go on".to_owned());
+                self.play(&mut queue);
+            }
+            "player_queues/pause" => {
+                note("pause".to_owned());
+                self.reception.stream_ended();
+                queue.seconds += queue.since.take().unwrap().elapsed().as_secs_f32();
+            }
+            // As for a dynamic playlist.
+            "player_queues/repeat" if queue.holds.as_deref() == Some("void") => return None,
+            "player_queues/repeat" => {}
+            other => panic!("unexpected question: {other}"),
         }
+        Some(Value::Null)
     }
 
-    fn listeners(&self) -> usize {
-        let mut connections = self.stop.lock().unwrap();
-        connections.retain(|connection| {
-            connection.set_nonblocking(true).unwrap();
-            let open = !matches!(connection.peek(&mut [0]), Ok(0) | Err(_))
-                || connection
-                    .peek(&mut [0])
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock);
-            connection.set_nonblocking(false).unwrap();
-            open
-        });
-        connections.len()
+    /// Starts a stream of half a minute.
+    fn play(&self, queue: &mut Queue) {
+        let now = Instant::now();
+        queue.since = Some(now);
+        self.reception.stream_ended();
+        self.reception.stream_started();
+        let tone = |n| [0.2 * (n as f32 * 440.0 * TAU / RATE as f32).sin(); 2];
+        self.reception.push(now, RATE, &Vec::from_iter((0..RATE * 30).map(tone)));
+        self.reception.set_song(Song::new(queue.holds.as_deref().unwrap(), "Test"));
+        self.reception.set_place(Place { at: now, seconds: queue.seconds, speed: 1.0 });
     }
-}
 
-fn serve(mut connection: TcpStream, report: &Sender<String>) {
-    let mut request = Vec::new();
-    while !request.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        if connection.read_exact(&mut byte).is_err() {
-            return;
-        }
-        request.push(byte[0]);
+    /// The player puts something on in Music Assistant itself.
+    fn put_on(&self, uri: &str) {
+        let mut queue = self.queue.lock().unwrap();
+        *queue = Queue { holds: Some(uri.to_owned()), ..Queue::default() };
+        self.play(&mut queue);
     }
-    let request = String::from_utf8(request).unwrap();
-    if request.starts_with("POST") {
-        return answer(connection, &request, report);
-    }
-    report.send(request).unwrap();
-    let head = format!(
-        "HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nicy-metaint: {TITLE_INTERVAL}\r\n\r\n"
-    );
-    if connection.write_all(head.as_bytes()).is_err() {
-        return;
-    }
-    let mut title = b"\x02StreamTitle='Test - Tone';".to_vec();
-    title.resize(33, 0);
-    let audio = TONE.iter().copied().cycle();
-    let mut audio = audio.peekable();
-    for block in 0.. {
-        let mut bytes: Vec<u8> = audio.by_ref().take(TITLE_INTERVAL).collect();
-        if block == 0 {
-            bytes.extend(&title)
-        } else {
-            bytes.push(0)
-        }
-        if connection.write_all(&bytes).is_err() {
-            return;
-        }
-        // Two seconds at once, then real time: 128 kbit/s is 16 bytes per millisecond.
-        if block > 32 {
-            thread::sleep(Duration::from_millis(64));
-        }
-    }
-}
 
-/// Music Assistant's side: it has one Web Broadcast station and does what it is asked.
-fn answer(mut connection: TcpStream, head: &str, report: &Sender<String>) {
-    let length = head.split("Content-Length: ").nth(1).unwrap().lines().next().unwrap();
-    let mut question = vec![0; length.parse().unwrap()];
-    connection.read_exact(&mut question).unwrap();
-    let question = String::from_utf8(question).unwrap();
-    let players = r#"[{"player_id": "pl1", "provider": "web_broadcast",
-        "protocols": [{"protocol_id": "web_broadcast_podcasts"}]}]"#;
-    let answer = if question.contains("players/all") { players } else { "null" };
-    report.send(question).unwrap();
-    let _ = write!(connection, "HTTP/1.0 200 OK\r\n\r\n{answer}");
-    let _ = connection.shutdown(std::net::Shutdown::Both);
+    /// What was asked for since the last time.
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    fn is_playing(&self) -> bool {
+        self.queue.lock().unwrap().since.is_some()
+    }
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -141,67 +169,10 @@ fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-fn wait_for_line(log: &Receiver<String>, expected: &str) {
-    let mut seen = Vec::new();
-    while !seen.iter().any(|line: &String| line.contains(expected)) {
-        match log.recv_timeout(PATIENCE) {
-            Ok(line) => seen.push(line),
-            Err(_) => panic!("no {expected:?} in {seen:?}"),
-        }
-    }
-}
-
-#[test]
-fn a_station_is_asked_for_titles_and_plays() {
-    let server = Server::start();
-    let (log, lines) = channel();
-    let stream = StationStream::start(server.station("jazz"), log);
-    let request = server.requests.recv_timeout(PATIENCE).unwrap();
-    assert!(request.starts_with("GET /web_broadcast/jazz.mp3 HTTP/1.0\r\n"), "{request}");
-    assert!(request.contains("\r\nIcy-MetaData: 1\r\n"), "{request}");
-    wait_for_line(&lines, "jazz: now playing Test - Tone");
-    wait_for("audio", || stream.buffer().lock().unwrap().next_frame().is_some());
-}
-
-#[test]
-fn a_lost_connection_comes_back_by_itself() {
-    let server = Server::start();
-    let (log, lines) = channel();
-    let stream = StationStream::start(server.station("jazz"), log);
-    wait_for_line(&lines, "connected");
-    server.hang_up();
-    wait_for_line(&lines, "trying again");
-    wait_for_line(&lines, "connected");
-    wait_for("audio", || stream.buffer().lock().unwrap().next_frame().is_some());
-}
-
-#[test]
-fn a_server_that_starts_late_is_found() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let station = parse(&format!("jazz = http://{address}/jazz.mp3")).stations.remove(0);
-    let (log, lines) = channel();
-    let _stream = StationStream::start(station.into(), log);
-    wait_for_line(&lines, "trying again");
-    let _server = Server::on(TcpListener::bind(address).unwrap());
-    wait_for_line(&lines, "connected");
-}
-
-#[test]
-fn a_problem_is_logged_once_however_often_it_repeats() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let station = parse(&format!("jazz = http://{address}/jazz.mp3")).stations.remove(0);
-    let (log, lines) = channel();
-    let _stream = StationStream::start(station.into(), log);
-    thread::sleep(Duration::from_millis(3500));
-    assert_eq!(lines.try_iter().count(), 1);
-}
-
 struct Car {
+    server: Server,
     player: Player,
+    tape: Arc<Tape>,
     scenes: SceneBoard,
     deck: SharedDeck,
     scene: Scene,
@@ -210,13 +181,41 @@ struct Car {
 }
 
 impl Car {
-    fn new(stations: Vec<Station>) -> Self {
+    fn on(station: usize) -> Self {
+        let (server, api) = Server::start();
         let (scenes, deck) = (SceneBoard::default(), SharedDeck::default());
         let (say, log) = channel();
-        let player = Player::new(stations, scenes.clone(), Arc::clone(&deck), say);
-        let car = CarRadio { station: Some(0), powered: true, position: [0.0; 3] };
-        let scene = Scene { seated: true, tuned: Some(0), car: Some(car), ..Scene::default() };
-        Self { player, scenes, deck, scene, mixer: Mixer::new(48000), log }
+        let reception = server.reception.clone();
+        let tape = Arc::new(Tape::new(vec![show()]));
+        let stations = vec![
+            Station::speaker(),
+            Station::playlist("Void", "void"),
+            Station::playlist("Bass", "bass"),
+            Station::podcasts(Arc::clone(&tape)),
+            Station::playlist("Missing", "missing"),
+        ];
+        let jukebox = Jukebox::start(api, reception.clone(), say);
+        let name = "GTA VI".to_owned();
+        let player =
+            Player::new(stations, name, jukebox, reception, scenes.clone(), Arc::clone(&deck));
+        let mixer = Mixer::new(RATE);
+        let mut car =
+            Self { server, player, tape, scenes, deck, scene: Scene::default(), mixer, log };
+        car.scene.seated = true;
+        car.tune(station);
+        car
+    }
+
+    fn tune(&mut self, station: usize) {
+        let radio = CarRadio { station: Some(station), powered: true, position: [0.0; 3] };
+        self.scene.car = Some(radio);
+        self.scene.tuned = Some(station);
+    }
+
+    /// The radio is on one of the game's own stations.
+    fn tune_away(&mut self) {
+        self.scene.car = None;
+        self.scene.tuned = None;
     }
 
     fn get_out(&mut self, metres: f32) {
@@ -233,11 +232,10 @@ impl Car {
 
     /// The loudest sample of the next hundredth of a second.
     fn hear(&mut self, volume: Option<f32>) -> f32 {
-        self.step(volume);
-        let deck = self.deck.lock().unwrap();
+        let target = self.step(volume);
         let mut out = [[0.0; 2]; 480];
-        let mut audio = deck.audio.as_ref().map(|audio| audio.lock().unwrap());
-        self.mixer.render(audio.as_deref_mut(), deck.target, &mut out);
+        let mut audio = self.server.reception.audio();
+        self.mixer.render(Instant::now(), &mut audio, target, &mut out);
         out.iter().flatten().fold(0.0, |peak, sample| peak.max(sample.abs()))
     }
 
@@ -248,38 +246,170 @@ impl Car {
     fn wait_until_silent(&mut self, volume: Option<f32>) {
         wait_for("silence", || self.hear(volume) == 0.0);
     }
+
+    fn drive_for(&mut self, ms: u64) {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_millis(ms) {
+            self.hear(Some(1.0));
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The two lines under the station's name.
+    fn lines(&self) -> Option<(String, String)> {
+        let song = self.deck.lock().unwrap().song.clone();
+        song.map(|(_, song)| (song.title, song.artist))
+    }
+
+    fn wait_for_lines(&mut self, title: &str, artist: &str) {
+        let expected = Some((title.to_owned(), artist.to_owned()));
+        wait_for(title, || {
+            self.hear(Some(1.0));
+            self.lines() == expected
+        });
+    }
+}
+
+fn show() -> Show {
+    let episode = |track_list| Episode {
+        track_list,
+        title: format!("Episode {track_list}"),
+        uri: format!("pod{track_list}"),
+        length: 600.0,
+        resume: 0.0,
+    };
+    let episodes = vec![episode(FIRST), episode(SECOND)];
+    Show { key: 9, name: "Show".to_owned(), cover: None, episodes }
 }
 
 #[test]
-fn the_song_is_known_while_its_station_is_on() {
-    let server = Server::start();
-    let mut car = Car::new(vec![server.station("jazz")]);
-    let song = |car: &mut Car| {
+fn a_playlist_starts_when_the_radio_is_on_it() {
+    let mut car = Car::on(VOID);
+    car.wait_until_heard();
+    assert_eq!(car.server.asked(), ["play void"]);
+    car.wait_for_lines("void", "Test");
+    car.tune(BASS);
+    car.wait_for_lines("Tuning in", "");
+    car.wait_until_heard();
+    assert_eq!(car.server.asked(), ["play bass"]);
+}
+
+#[test]
+fn a_playlist_that_was_left_goes_on_where_it_was() {
+    let mut car = Car::on(VOID);
+    car.wait_until_heard();
+    car.tune_away();
+    car.wait_until_silent(Some(1.0));
+    assert!(car.server.is_playing(), "it is only stopped after a while");
+    wait_for("the pause", || {
         car.step(Some(1.0));
-        car.deck.lock().unwrap().song.clone()
-    };
-    wait_for("the song", || song(&mut car).is_some());
-    let (station, playing) = song(&mut car).unwrap();
-    assert_eq!((station, &*playing.title, &*playing.artist), (0, "Tone", "Test"));
-    server.hang_up();
-    wait_for("no song", || song(&mut car).is_none());
+        !car.server.is_playing()
+    });
+    car.tune(VOID);
+    car.wait_until_heard();
+    assert_eq!(car.server.asked(), ["play void", "pause", "go on"]);
+}
+
+#[test]
+fn the_speakers_own_station_plays_what_music_assistant_plays() {
+    let mut car = Car::on(RADIO);
+    car.wait_for_lines("Nothing is playing", "Play something on GTA VI");
+    car.server.put_on("album");
+    car.wait_until_heard();
+    car.wait_for_lines("album", "Test");
+    car.tune_away();
+    car.drive_for(5600);
+    assert!(car.server.is_playing(), "what the player put on is theirs to stop");
+    assert!(car.server.asked().is_empty());
+}
+
+#[test]
+fn the_speakers_own_station_goes_on_with_what_was_on_last() {
+    let mut car = Car::on(VOID);
+    car.wait_until_heard();
+    car.tune(RADIO);
+    car.wait_until_heard();
+    assert_eq!(car.server.asked(), ["play void"]);
+}
+
+#[test]
+fn a_station_near_the_selection_is_ready_when_it_is_reached() {
+    let mut car = Car::on(VOID);
+    car.tune_away();
+    car.scene.nearby[0] = Some(BASS);
+    car.drive_for(100);
+    car.scene.nearby[0] = Some(VOID);
+    wait_for("the playlist", || {
+        assert_eq!(car.hear(Some(1.0)), 0.0);
+        car.server.is_playing()
+    });
+    car.drive_for(100);
+    car.tune(VOID);
+    let start = Instant::now();
+    car.wait_until_heard();
+    assert!(start.elapsed() < Duration::from_millis(250), "{:?}", start.elapsed());
+    assert_eq!(car.server.asked(), ["play void"], "neither passed by nor started twice");
+}
+
+#[test]
+fn passing_a_station_does_not_stop_the_players_own_music() {
+    let mut car = Car::on(VOID);
+    car.tune_away();
+    car.server.put_on("album");
+    car.scene.nearby[0] = Some(VOID);
+    car.drive_for(800);
+    assert!(car.server.asked().is_empty());
+    car.tune(VOID);
+    car.wait_for_lines("Tuning in", "");
+    car.wait_for_lines("void", "Test");
+    assert_eq!(car.server.asked(), ["play void"]);
+}
+
+#[test]
+fn what_can_not_be_played_says_why_and_is_logged_once() {
+    let mut car = Car::on(VOID);
+    car.wait_until_heard();
+    car.tune(4);
+    let problem = "Music Assistant: No such thing.";
+    car.wait_for_lines("Can't be played", problem);
+    car.wait_until_silent(Some(1.0));
+    car.drive_for(1500);
+    assert_eq!(car.server.asked(), ["play void", "play missing", "pause", "play missing"]);
+    assert_eq!(car.log.try_iter().collect::<Vec<_>>(), [format!("{problem}; trying again")]);
+    car.tune(VOID);
+    car.wait_until_heard();
+}
+
+#[test]
+fn a_speaker_that_connects_late_plays_by_itself() {
+    let mut car = Car::on(VOID);
+    car.server.reception.disconnected();
+    car.wait_for_lines("Can't be played", "the speaker is not connected");
+    car.server.reception.connected("key".to_owned());
+    car.wait_until_heard();
+
+    car.server.queue.lock().unwrap().since = None;
+    car.server.reception.disconnected();
+    car.wait_until_silent(Some(1.0));
+    car.server.reception.connected("key".to_owned());
+    car.wait_until_heard();
+    assert_eq!(car.server.asked(), ["play void", "go on"]);
 }
 
 #[test]
 fn music_carries_on_outside_and_stops_out_of_earshot() {
-    let server = Server::start();
-    let mut car = Car::new(vec![server.station("jazz")]);
+    let mut car = Car::on(VOID);
     car.wait_until_heard();
     car.get_out(3.0);
     for _ in 0..50 {
         assert!(car.hear(Some(1.0)) > AUDIBLE, "still playing beside the car");
+        thread::sleep(Duration::from_millis(10));
     }
     car.get_out(50.0);
     car.wait_until_silent(Some(1.0));
-    assert_eq!(server.requests.try_iter().count(), 1, "one connection all along");
     wait_for("the station to be let go", || {
         car.step(Some(1.0));
-        server.listeners() == 0
+        !car.server.is_playing()
     });
     car.get_out(3.0);
     car.wait_until_heard();
@@ -287,21 +417,22 @@ fn music_carries_on_outside_and_stops_out_of_earshot() {
 
 #[test]
 fn pausing_the_game_or_turning_the_volume_down_is_silent() {
-    let server = Server::start();
-    let mut car = Car::new(vec![server.station("jazz")]);
+    let mut car = Car::on(VOID);
     car.wait_until_heard();
     car.wait_until_silent(None);
     car.wait_until_heard();
     car.wait_until_silent(Some(0.0));
+    car.wait_until_heard();
+    car.server.reception.set_muted(true);
+    car.wait_until_silent(Some(1.0));
 }
 
 #[test]
 fn a_game_that_stops_reporting_goes_silent() {
-    let server = Server::start();
-    let mut car = Car::new(vec![server.station("jazz")]);
+    let mut car = Car::on(VOID);
+    car.wait_until_heard();
     let start = Instant::now();
     car.scenes.post(start, car.scene);
-    car.player.step(start, Some(1.0));
     let target_after = |car: &mut Car, ms| {
         car.player.step(start + Duration::from_millis(ms), Some(1.0));
         car.deck.lock().unwrap().target.left
@@ -316,8 +447,7 @@ fn a_game_that_stops_reporting_goes_silent() {
 
 #[test]
 fn speech_turns_the_music_down() {
-    let server = Server::start();
-    let mut car = Car::new(vec![server.station("jazz")]);
+    let mut car = Car::on(VOID);
     car.wait_until_heard();
     let normal = car.step(Some(0.8)).left;
     car.scene.speech = true;
@@ -326,111 +456,45 @@ fn speech_turns_the_music_down() {
 }
 
 #[test]
-fn a_station_near_the_selection_is_ready_when_it_is_reached() {
-    let server = Server::start();
-    let mut car = Car::new(vec![server.station("jazz"), server.station("rock")]);
-    car.scene.nearby[0] = Some(1);
-    car.wait_until_heard();
-    let request = |name: &str| {
-        let requests: Vec<String> = server.requests.try_iter().collect();
-        requests.iter().filter(|request| request.contains(name)).count()
-    };
-    wait_for("both stations", || {
-        car.step(Some(1.0));
-        server.listeners() == 2
-    });
-    thread::sleep(Duration::from_millis(500));
-    assert_eq!(request("rock"), 1);
-
-    car.scene.tuned = Some(1);
-    car.scene.car.as_mut().unwrap().station = Some(1);
-    car.scene.nearby[0] = Some(0);
-    let start = Instant::now();
-    car.wait_until_heard();
-    assert!(start.elapsed() < Duration::from_millis(250), "{:?}", start.elapsed());
-    assert_eq!(request("rock"), 0, "it was connected already");
-
-    car.scene.nearby[0] = None;
-    wait_for("the first station to be let go", || {
-        car.step(Some(1.0));
-        server.listeners() == 1
-    });
-}
-
-#[test]
-fn playlists_that_share_a_station_do_not_push_each_other_off() {
-    let nowhere = || "http://127.0.0.1:1/gta.mp3".parse().unwrap();
-    let api = MusicAssistant::new(nowhere(), "token").unwrap();
-    let jukebox = Arc::new(Jukebox::new(api.clone(), nowhere()));
-    let other_jukebox = Arc::new(Jukebox::new(api, nowhere()));
-    let playlist = |name: &str, jukebox| {
-        let uri = format!("library://playlist/{name}");
-        Station::from_playlist(Playlist { name: name.to_owned(), uri, cover: None }, None, jukebox)
-    };
-    let stations = vec![
-        playlist("one", &jukebox),
-        playlist("two", &jukebox),
-        playlist("three", &other_jukebox),
-    ];
-    let mut car = Car::new(stations);
-    car.scene.nearby[..2].copy_from_slice(&[Some(1), Some(2)]);
-    let mut started = Vec::new();
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(1500) {
-        car.step(Some(1.0));
-        started
-            .extend(car.log.try_iter().filter_map(|line| Some(line.split_once(':')?.0.to_owned())));
-        thread::sleep(Duration::from_millis(10));
-    }
-    started.sort();
-    assert_eq!(started, ["one", "three"]);
-}
-
-#[test]
 fn an_episode_plays_from_its_place_and_jumps_when_told() {
-    const FIRST: u32 = 1;
-    const SECOND: u32 = 2;
-    let episode = |track_list, resume| Episode {
-        track_list,
-        title: format!("Episode {track_list}"),
-        uri: format!("pod://{track_list}"),
-        length: 600.0,
-        resume,
-    };
-    let episodes = vec![episode(FIRST, 0.0), episode(SECOND, 0.0)];
-    let show = Show { key: 9, name: "Show".to_owned(), cover: None, episodes };
-    let tape = Arc::new(Tape::new(vec![show]));
-    let server = Server::start();
-    let address = format!("http://{}", server.address).parse().unwrap();
-    let broadcast = format!("http://{}/web_broadcast/podcasts.mp3", server.address);
-    let api = MusicAssistant::new(address, "token").unwrap();
-    let jukebox = Jukebox::new(api, broadcast.parse().unwrap());
-    let mut car = Car::new(vec![Station::podcasts(jukebox, Arc::clone(&tape))]);
-    let asked = || -> Vec<String> {
-        let requests = server.requests.try_iter();
-        requests.filter(|asked| asked.contains("play_media") || asked.contains("seek")).collect()
-    };
-
-    tape.play(FIRST, Instant::now());
+    let mut car = Car::on(PODCASTS);
+    car.tape.play(FIRST, Instant::now());
     car.wait_until_heard();
     wait_for("the position to move on", || {
         car.hear(Some(1.0));
-        tape.position() > 0.2
+        car.tape.position() > 60.2
     });
-    let started = asked();
-    assert!(started[0].contains(r#""media":"pod://1""#), "{started:?}");
-    assert!(started[1].contains(r#""position":1"#), "{started:?}");
+    assert_eq!(car.server.asked(), ["play pod1", "seek 60"]);
 
-    tape.go_to(300.0, Instant::now() + Duration::from_secs(5));
-    assert_eq!(tape.position(), 300.0);
+    car.tape.go_to(300.0, Instant::now() + Duration::from_secs(5));
+    assert_eq!(car.tape.position(), 300.0);
     wait_for("the sound after the jump", || {
-        car.hear(Some(1.0)) > AUDIBLE && tape.position() > 300.0
+        car.hear(Some(1.0)) > AUDIBLE && car.tape.position() > 300.0
     });
-    let jumped = asked();
-    assert!(jumped.len() == 1 && jumped[0].contains(r#""position":300"#), "{jumped:?}");
+    assert_eq!(car.server.asked(), ["seek 300"]);
 
-    tape.play(SECOND, Instant::now());
-    assert_eq!(tape.position(), 0.0);
-    wait_for("the next episode", || car.hear(Some(1.0)) > AUDIBLE && tape.position() > 0.0);
-    assert!(asked()[0].contains(r#""media":"pod://2""#));
+    car.tape.play(SECOND, Instant::now());
+    assert_eq!(car.tape.position(), 0.0);
+    wait_for("the next episode", || car.hear(Some(1.0)) > AUDIBLE && car.tape.position() > 60.0);
+    assert_eq!(car.server.asked(), ["play pod2", "seek 60"]);
+}
+
+#[test]
+fn an_episode_goes_on_where_it_was_after_a_playlist() {
+    let mut car = Car::on(PODCASTS);
+    car.tape.play(FIRST, Instant::now());
+    car.wait_until_heard();
+    car.tape.go_to(300.0, Instant::now() + Duration::from_secs(5));
+    wait_for("some of it", || {
+        car.hear(Some(1.0));
+        car.tape.position() > 301.0
+    });
+    car.tune(VOID);
+    car.wait_for_lines("void", "Test");
+    let left_off = car.tape.position();
+    assert!((301.0..303.0).contains(&left_off), "{left_off}");
+    car.server.asked();
+    car.tune(PODCASTS);
+    car.wait_for_lines("pod1", "Test");
+    assert_eq!(car.server.asked(), ["play pod1", "seek 301"]);
 }

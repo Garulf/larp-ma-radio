@@ -21,7 +21,8 @@ impl Drive {
 
     fn at(&mut self, ms: u64, heard: Option<Audible>) -> (Option<usize>, Target) {
         let now = self.start + Duration::from_millis(ms);
-        self.director.step(now, heard, |station| self.ready == Some(station))
+        let is_ready = heard.is_some_and(|heard| self.ready == Some(heard.station));
+        self.director.step(now, heard, is_ready)
     }
 }
 

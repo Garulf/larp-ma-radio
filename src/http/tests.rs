@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 
-fn url(text: &str) -> StreamUrl {
+fn url(text: &str) -> Address {
     text.parse().unwrap()
 }
 
@@ -28,7 +28,7 @@ fn an_ipv6_address_loses_its_brackets_only_inside() {
 
 #[test]
 fn unusable_addresses_say_why() {
-    let error = |text: &str| text.parse::<StreamUrl>().unwrap_err();
+    let error = |text: &str| text.parse::<Address>().unwrap_err();
     assert_eq!(error("https://ma.lan/a"), "only http:// addresses work");
     assert_eq!(error("ma.lan/a"), "only http:// addresses work");
     assert_eq!(error("http:///a"), "the address has no server name");
@@ -36,32 +36,29 @@ fn unusable_addresses_say_why() {
     assert_eq!(error("http://ma.lan/a b\r\nX: y"), "the address has a space or control character");
 }
 
-fn head(text: &str) -> Result<Stream<&[u8]>, String> {
-    read_head(text.as_bytes())
+fn read(text: &str) -> Result<Answer, String> {
+    read_answer(text.as_bytes())
 }
 
 #[test]
 fn the_body_starts_right_after_the_head() {
-    let mut stream =
-        head("HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nICY-MetaInt: 16384\r\n\r\nID3")
-            .unwrap();
-    assert_eq!(stream.title_interval, Some(16384));
-    let mut body = String::new();
-    stream.body.read_to_string(&mut body).unwrap();
-    assert_eq!(body, "ID3");
+    let answer = read("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\nbody").unwrap();
+    assert!(answer.is_ok());
+    assert_eq!(answer.body, b"body");
 }
 
 #[test]
-fn a_shoutcast_answer_without_titles_is_accepted() {
-    assert_eq!(head("ICY 200 OK\r\nicy-name: x\r\n\r\n").unwrap().title_interval, None);
+fn a_refusal_keeps_its_reason() {
+    let answer = read("HTTP/1.1 404 Not Found\r\n\r\nno such song").unwrap();
+    assert_eq!(answer, Answer { status: "404".to_owned(), body: b"no such song".to_vec() });
+    assert!(!answer.is_ok());
 }
 
 #[test]
-fn answers_that_are_not_an_mp3_stream_are_refused() {
-    let refusal = |text: &str| head(text).unwrap_err();
-    assert_eq!(refusal("HTTP/1.1 404 Not Found\r\n\r\n"), "the server answered 404 Not Found");
+fn what_is_no_plain_answer_is_refused() {
+    let refusal = |text: &str| read(text).unwrap_err();
     assert_eq!(
-        refusal("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"),
+        refusal("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n"),
         "the server insists on a chunked answer"
     );
     assert_eq!(refusal(""), "the server closed the connection");
@@ -71,25 +68,13 @@ fn answers_that_are_not_an_mp3_stream_are_refused() {
 #[test]
 fn an_endless_head_is_refused() {
     let head = std::io::Read::chain(&b"HTTP/1.1 200 OK\r\n"[..], std::io::repeat(b'a'));
-    assert_eq!(read_head(head).unwrap_err(), "the server's answer has no end");
-}
-
-#[test]
-fn a_web_page_is_not_a_station() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let page = url(&format!("http://{}/", listener.local_addr().unwrap()));
-    std::thread::spawn(move || {
-        let mut connection = listener.accept().unwrap().0;
-        connection.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n").unwrap();
-        let _ = connection.read_to_end(&mut Vec::new());
-    });
-    assert_eq!(open(&page).unwrap_err(), "the address is text/html, not an MP3 stream");
+    assert_eq!(read_answer(head).unwrap_err(), "the server's answer has no end");
 }
 
 #[test]
 fn an_address_leads_to_other_places_on_its_server() {
-    let station = url("http://ma.lan:8097/web_broadcast/gta.v2.mp3?x=1");
-    assert_eq!(station.file_stem(), "gta.v2");
-    assert_eq!(url("http://ma.lan").file_stem(), "");
-    assert_eq!(station.at("/api").to_string(), "http://ma.lan:8097/api");
+    let server = url("http://ma.lan:8095/a");
+    assert_eq!(server.at("/api").to_string(), "http://ma.lan:8095/api");
+    assert_eq!(server.beside("ws", 8927, "/sendspin"), "ws://ma.lan:8927/sendspin");
+    assert_eq!(url("http://[fd00::2]").beside("ws", 1, "/"), "ws://[fd00::2]:1/");
 }

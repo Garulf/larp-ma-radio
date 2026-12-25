@@ -3,10 +3,11 @@
 
 use crate::mix::Mixer;
 use crate::player::SharedDeck;
+use crate::reception::Reception;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, ErrorKind, StreamConfig};
 use std::sync::mpsc::{Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Windows converts this to whatever the device runs at.
 const FORMAT: StreamConfig =
@@ -14,10 +15,10 @@ const FORMAT: StreamConfig =
 const RETRY: Duration = Duration::from_secs(3);
 
 /// Keeps a sound device open for as long as the game runs.
-pub fn run(deck: SharedDeck, log: Sender<String>) {
+pub fn run(deck: SharedDeck, reception: Reception, log: Sender<String>) {
     let mut last_problem = None;
     loop {
-        let problem = play(&deck, &log).to_string();
+        let problem = play(&deck, &reception, &log).to_string();
         if last_problem.as_ref() != Some(&problem) {
             let _ = log.send(format!("sound output: {problem}; trying again"));
             last_problem = Some(problem);
@@ -26,9 +27,9 @@ pub fn run(deck: SharedDeck, log: Sender<String>) {
     }
 }
 
-fn play(deck: &SharedDeck, log: &Sender<String>) -> cpal::Error {
+fn play(deck: &SharedDeck, reception: &Reception, log: &Sender<String>) -> cpal::Error {
     let (report, problems) = channel();
-    let stream = match open(SharedDeck::clone(deck), report) {
+    let stream = match open(SharedDeck::clone(deck), reception.clone(), report) {
         Ok(stream) => stream,
         Err(error) => return error,
     };
@@ -38,7 +39,11 @@ fn play(deck: &SharedDeck, log: &Sender<String>) -> cpal::Error {
     problem
 }
 
-fn open(deck: SharedDeck, report: Sender<cpal::Error>) -> Result<cpal::Stream, cpal::Error> {
+fn open(
+    deck: SharedDeck,
+    reception: Reception,
+    report: Sender<cpal::Error>,
+) -> Result<cpal::Stream, cpal::Error> {
     let device = cpal::default_host()
         .default_output_device()
         .ok_or_else(|| cpal::Error::from(ErrorKind::DeviceNotAvailable))?;
@@ -46,12 +51,9 @@ fn open(deck: SharedDeck, report: Sender<cpal::Error>) -> Result<cpal::Stream, c
     let stream = device.build_output_stream(
         FORMAT,
         move |samples: &mut [f32], _| {
-            let (audio, target) = {
-                let deck = deck.lock().unwrap();
-                (deck.audio.clone(), deck.target)
-            };
-            let mut audio = audio.as_ref().map(|audio| audio.lock().unwrap());
-            mixer.render(audio.as_deref_mut(), target, samples.as_chunks_mut::<2>().0);
+            let target = deck.lock().unwrap().target;
+            let out = samples.as_chunks_mut::<2>().0;
+            mixer.render(Instant::now(), &mut reception.audio(), target, out);
         },
         move |error| {
             if !carries_on(error.kind()) {

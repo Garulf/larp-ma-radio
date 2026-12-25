@@ -7,22 +7,17 @@ const LONGEST_LINE: usize = 100;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Song {
     pub title: String,
-    /// Empty when the stream does not say.
+    /// Empty when the server does not say.
     pub artist: String,
 }
 
 impl Song {
-    /// Reads the `Artist - Title` that stations send. Music Assistant sends the station's name while
-    /// nothing plays, which is no song.
-    pub fn from_stream(text: &str, station: &str) -> Option<Self> {
-        if text.trim().eq_ignore_ascii_case(station.trim()) {
-            return None;
-        }
-        let (artist, title) = text.split_once(" - ").unwrap_or(("", text));
-        let (artist, title) = (line(artist), line(title));
-        match (artist.is_empty(), title.is_empty()) {
+    /// None if there is nothing to show.
+    pub fn new(title: &str, artist: &str) -> Option<Self> {
+        let (title, artist) = (line(title), line(artist));
+        match (title.is_empty(), artist.is_empty()) {
             (true, true) => None,
-            (false, true) => Some(Self { title: artist, artist: title }),
+            (true, false) => Some(Self { title: artist, artist: title }),
             _ => Some(Self { title, artist }),
         }
     }

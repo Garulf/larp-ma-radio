@@ -1,77 +1,98 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Decoded audio waiting to be played, which hides the gaps between network packets.
+//! Decoded audio waiting to be played, each piece at the time the server gave it.
 
-use crate::decode::Frame;
 use std::collections::VecDeque;
+use std::time::{Duration, Instant};
 
-const FIRST_START_SECONDS: f32 = 1.2;
-const MOST_START_SECONDS: f32 = 4.0;
-const MOST_SECONDS: f32 = 8.0;
+/// Left and right, from -1 to 1.
+pub type Frame = [f32; 2];
+
+/// Seconds the sound may be off its time before it jumps there.
+const OUT_OF_STEP: f32 = 0.2;
+/// A smaller lag is made up for by playing faster, by this much for each second of it.
+const CATCH_UP: f32 = 0.02;
+/// Beyond this the pitch would be heard to change.
+const MOST_CATCH_UP: f32 = 0.002;
+/// What is this late is dropped even if nobody takes it.
+const FORGOTTEN: f32 = 1.0;
 
 pub struct AudioBuffer {
     frames: VecDeque<Frame>,
     rate: u32,
-    start_seconds: f32,
+    /// When the last of the frames is over.
+    end: Option<Instant>,
     playing: bool,
-    /// How many frames ever left, played or not.
-    passed: usize,
 }
 
 impl Default for AudioBuffer {
     fn default() -> Self {
-        Self {
-            frames: VecDeque::new(),
-            rate: 44100,
-            start_seconds: FIRST_START_SECONDS,
-            playing: false,
-            passed: 0,
-        }
+        Self { frames: VecDeque::new(), rate: 48000, end: None, playing: false }
     }
 }
 
 impl AudioBuffer {
-    /// How much sound has gone by since the first that came in.
-    pub fn passed_seconds(&self) -> f32 {
-        self.passed as f32 / self.rate as f32
-    }
-
     pub fn rate(&self) -> u32 {
         self.rate
     }
 
-    pub fn push(&mut self, rate: u32, frames: &[Frame]) {
+    /// Adds frames, the first of which is to be heard at `due`.
+    pub fn push(&mut self, now: Instant, due: Instant, rate: u32, frames: &[Frame]) {
         if rate != self.rate {
-            self.passed += self.frames.len();
-            self.passed = (self.passed as u64 * u64::from(rate) / u64::from(self.rate)) as usize;
+            self.clear();
             self.rate = rate;
-            self.frames.clear();
-            self.playing = false;
         }
         self.frames.extend(frames);
-        let excess = self.frames.len().saturating_sub(self.frames_in(MOST_SECONDS));
-        self.frames.drain(..excess);
-        self.passed += excess;
+        self.end = Some(due + self.length_of(frames.len()));
+        if self.lag(now).is_some_and(|lag| lag > FORGOTTEN) {
+            self.catch_up(now);
+        }
     }
 
-    /// The next frame, or none while the buffer fills up.
-    pub fn next_frame(&mut self) -> Option<Frame> {
-        if !self.playing {
-            if self.frames.len() < self.frames_in(self.start_seconds) {
-                return None;
-            }
-            self.playing = true;
-        }
-        let frame = self.frames.pop_front();
-        self.passed += usize::from(frame.is_some());
-        if frame.is_none() {
+    pub fn clear(&mut self) {
+        self.frames.clear();
+        self.playing = false;
+    }
+
+    /// When the next frame is to be heard.
+    pub fn due(&self) -> Option<Instant> {
+        let end = self.end.filter(|_| !self.frames.is_empty())?;
+        end.checked_sub(self.length_of(self.frames.len()))
+    }
+
+    /// Lines the sound up with the time, before a block of it is taken. Gives the speed to play at.
+    pub fn follow(&mut self, now: Instant) -> f32 {
+        let Some(lag) = self.lag(now) else {
             self.playing = false;
-            self.start_seconds = (self.start_seconds * 2.0).min(MOST_START_SECONDS);
+            return 1.0;
+        };
+        if self.playing && lag.abs() <= OUT_OF_STEP {
+            return 1.0 + (lag * CATCH_UP).clamp(-MOST_CATCH_UP, MOST_CATCH_UP);
         }
-        frame
+        self.catch_up(now);
+        self.playing = lag >= 0.0 && !self.frames.is_empty();
+        1.0
     }
 
-    fn frames_in(&self, seconds: f32) -> usize {
-        (seconds * self.rate as f32).round() as usize
+    /// The next frame, or none while there is nothing to be heard yet.
+    pub fn next_frame(&mut self) -> Option<Frame> {
+        if self.playing { self.frames.pop_front() } else { None }
+    }
+
+    /// Drops what should have been heard already.
+    fn catch_up(&mut self, now: Instant) {
+        let late = self.lag(now).unwrap_or(0.0).max(0.0) * self.rate as f32;
+        self.frames.drain(..self.frames.len().min(late.round() as usize));
+    }
+
+    /// Seconds by which the next frame is late, or early if below zero.
+    fn lag(&self, now: Instant) -> Option<f32> {
+        let due = self.due()?;
+        let early = due.saturating_duration_since(now).as_secs_f32();
+        Some(now.saturating_duration_since(due).as_secs_f32() - early)
+    }
+
+    fn length_of(&self, frames: usize) -> Duration {
+        Duration::from_secs_f64(frames as f64 / f64::from(self.rate))
     }
 }
 

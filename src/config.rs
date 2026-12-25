@@ -1,76 +1,47 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The station list the player writes: one `Name = http://address` per line. `@server` is the
-//! address of Music Assistant, `@playlists` that of a Web Broadcast station for playlists, of which
-//! there may be several, and `@podcasts` that of one for podcasts.
+//! The file the player writes: `@server` is the address of Music Assistant, and `@speaker` what the
+//! game is called there.
 
-use crate::http::StreamUrl;
+use crate::http::Address;
 
 pub const TOKEN_FILE: &str = "larp-ma-radio.token";
-pub const MAX_STATIONS: usize = 16;
+pub const KEY_FILE: &str = "larp-ma-radio.speaker";
+const SPEAKER: &str = "GTA VI";
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StationConfig {
-    pub name: String,
-    pub url: StreamUrl,
-}
-
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct StationList {
-    pub stations: Vec<StationConfig>,
-    pub server: Option<StreamUrl>,
-    /// With several, playlists next to each other can be ready at once.
-    pub playlists: Vec<StreamUrl>,
-    pub podcasts: Option<StreamUrl>,
+#[derive(Debug, PartialEq, Eq)]
+pub struct Config {
+    pub server: Option<Address>,
+    pub speaker: String,
     pub problems: Vec<String>,
 }
 
-pub fn parse(text: &str) -> StationList {
-    let mut list = StationList::default();
+pub fn parse(text: &str) -> Config {
+    let mut config = Config { server: None, speaker: SPEAKER.to_owned(), problems: Vec::new() };
     for (index, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let result = match line.strip_prefix('@') {
-            Some(setting) => list.set(setting),
-            None => list.add_station(line),
-        };
-        if let Err(problem) = result {
-            list.problems.push(format!("line {}: {problem}", index + 1));
+        if let Err(problem) = config.set(line) {
+            config.problems.push(format!("line {}: {problem}", index + 1));
         }
     }
-    list
+    config
 }
 
-impl StationList {
+impl Config {
     fn set(&mut self, line: &str) -> Result<(), &'static str> {
-        let (name, address) = line.split_once('=').ok_or("expected @name = http://address")?;
-        let address = address.trim().parse();
+        const EXPECTED: &str = "expected @server = http://address or @speaker = name";
+        let (name, value) = line.split_once('=').ok_or(EXPECTED)?;
+        let value = value.trim();
         match name.trim().to_ascii_lowercase().as_str() {
-            "server" => self.server = Some(address?),
-            "playlists" => self.playlists.push(address?),
-            "podcasts" => self.podcasts = Some(address?),
-            _ => return Err("the settings are @server, @playlists and @podcasts"),
+            "@server" => self.server = Some(value.parse()?),
+            "@speaker" if value.is_empty() => return Err("the speaker has no name"),
+            "@speaker" => self.speaker = value.to_owned(),
+            _ => return Err(EXPECTED),
         }
         Ok(())
     }
-
-    fn add_station(&mut self, line: &str) -> Result<(), &'static str> {
-        if self.stations.len() == MAX_STATIONS {
-            return Err("only the first 16 stations are used");
-        }
-        self.stations.push(parse_station(line)?);
-        Ok(())
-    }
-}
-
-fn parse_station(line: &str) -> Result<StationConfig, &'static str> {
-    let (name, address) = line.split_once('=').ok_or("expected Name = http://address")?;
-    let name = name.trim().to_owned();
-    if name.is_empty() {
-        return Err("the station has no name");
-    }
-    Ok(StationConfig { name, url: address.trim().parse()? })
 }
 
 #[cfg(test)]

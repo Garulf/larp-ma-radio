@@ -2,7 +2,7 @@
 use super::*;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 const TOKEN: &str = "a.secret-token_1";
 
@@ -13,7 +13,7 @@ struct FakeServer {
 }
 
 impl FakeServer {
-    fn new(answer: impl Fn(&str, &Value) -> Result<Value, u16> + Send + 'static) -> Self {
+    fn new(answer: impl Fn(&str, &Value) -> Result<Value, (u16, Value)> + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
         let asked: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
@@ -47,7 +47,7 @@ impl FakeServer {
                     Ok(value) => {
                         format!("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{value}")
                     }
-                    Err(status) => format!("HTTP/1.0 {status} Nope\r\n\r\n"),
+                    Err((status, body)) => format!("HTTP/1.0 {status} Nope\r\n\r\n{body}"),
                 };
                 connection.write_all(answer.as_bytes()).unwrap();
             }
@@ -58,13 +58,6 @@ impl FakeServer {
     fn asked(&self, command: &str) -> Vec<Value> {
         let asked = self.asked.lock().unwrap();
         asked.iter().filter(|(name, _)| name == command).map(|(_, args)| args.clone()).collect()
-    }
-
-    fn jukebox(&self) -> Jukebox {
-        Jukebox::new(
-            self.server.clone(),
-            "http://ma.lan:8097/web_broadcast/gta.mp3".parse().unwrap(),
-        )
     }
 }
 
@@ -77,7 +70,7 @@ fn playlist(id: u32, name: &str, domain: &str) -> Value {
     })
 }
 
-fn library(_: &str, args: &Value) -> Result<Value, u16> {
+fn library(_: &str, args: &Value) -> Result<Value, (u16, Value)> {
     let favorite = playlist(29, "Bass", "apple_music");
     let smart_favorite = playlist(60, "Liked", SMART);
     Ok(if args["favorite"] == json!(true) {
@@ -91,26 +84,6 @@ fn library(_: &str, args: &Value) -> Result<Value, u16> {
         ])
     })
 }
-
-fn broadcasting(command: &str, _: &Value) -> Result<Value, u16> {
-    let station = |id: &str, name: &str| {
-        json!({
-            "player_id": id,
-            "provider": "web_broadcast",
-            "protocols": [{"protocol_id": format!("web_broadcast_{name}")}],
-        })
-    };
-    Ok(match command {
-        "players/all" => json!([
-            {"player_id": "tv", "provider": "cast", "protocols": []},
-            station("pl1", "radio"),
-            station("pl2", "gta"),
-        ]),
-        _ => Value::Null,
-    })
-}
-
-const ALWAYS: fn() -> bool = || true;
 
 #[test]
 fn favorites_come_first_and_smart_playlists_are_always_in() {
@@ -138,64 +111,53 @@ fn covers_are_asked_for_by_their_own_name() {
 }
 
 #[test]
-fn putting_a_playlist_on_replaces_what_its_own_station_plays() {
-    let fake = FakeServer::new(broadcasting);
-    fake.jukebox().put_on("library://playlist/58", ALWAYS).unwrap();
-    let expected = json!({
-        "queue_id": "pl2", "media": "library://playlist/58", "option": "replace", "shuffle": true,
-    });
-    assert_eq!(fake.asked("player_queues/play_media"), [expected]);
-    let repeat = json!({"queue_id": "pl2", "repeat_mode": "all"});
-    assert_eq!(fake.asked("player_queues/repeat"), [repeat]);
+fn the_speaker_is_found_by_its_id() {
+    let players = json!([
+        {"player_id": "tv", "protocols": []},
+        {"player_id": "pl1", "protocols": [{"protocol_id": "other"}, {"protocol_id": "key"}]},
+    ]);
+    let fake = FakeServer::new(move |_, _| Ok(players.clone()));
+    assert_eq!(fake.server.queue_of("key").unwrap(), "pl1");
+    let problem = fake.server.queue_of("nobody").unwrap_err();
+    assert_eq!(problem, "Music Assistant does not list the speaker");
 }
 
 #[test]
-fn coming_back_to_the_same_playlist_does_not_start_it_over() {
-    let fake = FakeServer::new(broadcasting);
-    let jukebox = fake.jukebox();
-    for uri in ["a", "a", "b", "a"] {
-        jukebox.put_on(uri, ALWAYS).unwrap();
-    }
-    let started: Vec<_> =
-        fake.asked("player_queues/play_media").iter().map(|args| args["media"].clone()).collect();
-    assert_eq!(started, ["a", "b", "a"]);
-    assert_eq!(fake.asked("players/all").len(), 1);
+fn a_queue_holds_its_playlist_or_else_the_one_thing_in_it() {
+    let episode = json!({"media_item": {"uri": "pod://1"}});
+    let queue = move |state: &str, sources: Value| json!({"state": state, "sources": sources, "current_item": episode});
+    let ask = |answer: Value| {
+        FakeServer::new(move |_, _| Ok(answer.clone())).server.queue("pl1".to_owned()).unwrap()
+    };
+    let holds = |is_playing, uri: Option<&str>| Queue {
+        id: "pl1".to_owned(),
+        is_playing,
+        holds: uri.map(str::to_owned),
+    };
+    let playlist = json!([{"uri": "library://playlist/58"}]);
+    assert_eq!(ask(queue("playing", playlist)), holds(true, Some("library://playlist/58")));
+    assert_eq!(ask(queue("paused", json!([]))), holds(false, Some("pod://1")));
+    assert_eq!(ask(json!({"state": "idle", "sources": []})), holds(false, None));
 }
 
 #[test]
-fn a_playlist_nobody_waits_for_any_more_is_not_put_on() {
-    let fake = FakeServer::new(broadcasting);
-    fake.jukebox().put_on("a", || false).unwrap();
-    assert_eq!(fake.asked("player_queues/play_media").len(), 0);
-}
-
-#[test]
-fn a_failed_start_is_tried_again_and_says_why_without_the_token() {
-    let fake = FakeServer::new(|command, args| match command {
-        "player_queues/play_media" => Err(500),
-        _ => broadcasting(command, args),
-    });
-    let jukebox = fake.jukebox();
-    for _ in 0..2 {
-        let problem = jukebox.put_on("a", ALWAYS).unwrap_err();
-        assert_eq!(
-            problem,
-            "Music Assistant: player_queues/play_media: the server answered 500 Nope"
-        );
-    }
-    assert_eq!(fake.asked("player_queues/play_media").len(), 2);
-}
-
-#[test]
-fn a_missing_station_and_a_refused_token_are_named() {
-    let fake = FakeServer::new(|_, _| Ok(json!([])));
-    let problem = fake.jukebox().put_on("a", ALWAYS).unwrap_err();
-    assert_eq!(
-        problem,
-        "Music Assistant has no Web Broadcast station at http://ma.lan:8097/web_broadcast/gta.mp3"
-    );
-    let problem = FakeServer::new(|_, _| Err(401)).server.playlists().unwrap_err();
+fn refusals_give_the_reason_and_never_the_token() {
+    let fake = FakeServer::new(|_, _| Err((404, json!({"details": "No such song."}))));
+    let problem = fake.server.play("pl1", "a", true).unwrap_err();
+    assert_eq!(problem, "Music Assistant: No such song.");
+    let problem = FakeServer::new(|_, _| Err((500, json!(1)))).server.playlists().unwrap_err();
+    assert_eq!(problem, format!("Music Assistant: {LIST}: error 500"));
+    let problem = FakeServer::new(|_, _| Err((401, json!(1)))).server.playlists().unwrap_err();
     assert_eq!(problem, "Music Assistant refused the token");
+}
+
+#[test]
+fn the_start_of_an_episode_is_its_first_second() {
+    let fake = FakeServer::new(|_, _| Ok(Value::Null));
+    fake.server.seek("pl1", 0.0).unwrap();
+    fake.server.seek("pl1", 90.7).unwrap();
+    let seek = |position: u32| json!({"queue_id": "pl1", "position": position});
+    assert_eq!(fake.asked("player_queues/seek"), [seek(1), seek(90)]);
 }
 
 #[test]
@@ -206,7 +168,7 @@ fn a_token_file_may_end_in_a_line_break_but_must_hold_one_token() {
     assert!(new("abc\r\nX-Other: 1").is_err());
 }
 
-fn podcast_library(command: &str, args: &Value) -> Result<Value, u16> {
+fn podcast_library(command: &str, args: &Value) -> Result<Value, (u16, Value)> {
     let podcast = |id: u32, name: &str| {
         json!({
             "item_id": id.to_string(),
@@ -262,39 +224,4 @@ fn shows_and_episodes_keep_their_numbers_from_one_start_to_the_next() {
         .flat_map(|show| show.episodes.iter().map(|episode| episode.track_list).chain([show.key]))
         .collect();
     assert_eq!(numbers.len(), 5);
-}
-
-fn with_an_episode_left_off(command: &str, args: &Value) -> Result<Value, u16> {
-    match command {
-        "music/item_by_uri" => Ok(json!({"resume_position_ms": 61_500, "fully_played": false})),
-        _ => broadcasting(command, args),
-    }
-}
-
-#[test]
-fn an_episode_goes_on_where_the_server_has_it_unless_told_otherwise() {
-    let fake = FakeServer::new(with_an_episode_left_off);
-    let jukebox = fake.jukebox();
-    assert_eq!(jukebox.put_on_episode("pod://1/a", None), Ok(61.5));
-    assert_eq!(jukebox.put_on_episode("pod://1/a", Some(90.0)), Ok(90.0));
-    assert_eq!(jukebox.put_on_episode("pod://1/b", Some(0.0)), Ok(0.0));
-    let started = fake.asked("player_queues/play_media");
-    let started: Vec<_> = started.iter().map(|args| &args["media"]).collect();
-    assert_eq!(started, ["pod://1/a", "pod://1/b"]);
-    let seek = |position: u32| json!({"queue_id": "pl2", "position": position});
-    assert_eq!(fake.asked("player_queues/seek"), [seek(61), seek(90), seek(1)]);
-}
-
-#[test]
-fn an_episode_is_started_again_after_a_failed_jump() {
-    let fake = FakeServer::new(|command, args| match command {
-        "player_queues/seek" => Err(500),
-        _ => with_an_episode_left_off(command, args),
-    });
-    let jukebox = fake.jukebox();
-    for _ in 0..2 {
-        let problem = jukebox.put_on_episode("pod://1/a", None).unwrap_err();
-        assert_eq!(problem, "Music Assistant: player_queues/seek: the server answered 500 Nope");
-    }
-    assert_eq!(fake.asked("player_queues/play_media").len(), 2);
 }

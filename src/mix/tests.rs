@@ -2,24 +2,31 @@
 use super::*;
 use crate::scene::Sound;
 use std::f32::consts::TAU;
+use std::time::Instant;
 
 const CABIN: Target = Target { left: 1.0, right: 1.0, sound: Sound::Clear };
 const OUTSIDE: Target = Target { left: 1.0, right: 1.0, sound: Sound::Muffled };
 const OPEN: Target = Target { left: 1.0, right: 1.0, sound: Sound::Open };
 
 fn tone(rate: u32, hertz: f32, level: f32, seconds: f32) -> AudioBuffer {
-    let mut buffer = AudioBuffer::default();
     let frames: Vec<Frame> = (0..(rate as f32 * seconds) as usize)
         .map(|n| [level * (n as f32 * hertz * TAU / rate as f32).sin(); 2])
         .collect();
-    buffer.push(rate, &frames);
+    due_now(rate, &frames)
+}
+
+fn due_now(rate: u32, frames: &[Frame]) -> AudioBuffer {
+    let mut buffer = AudioBuffer::default();
+    let now = Instant::now();
+    buffer.push(now, now, rate, frames);
     buffer
 }
 
 fn render(mixer: &mut Mixer, audio: &mut AudioBuffer, target: Target, seconds: f32) -> Vec<Frame> {
     let mut out = vec![[0.0; 2]; (48000.0 * seconds) as usize];
     for block in out.chunks_mut(480) {
-        mixer.render(Some(audio), target, block);
+        // The clock of this test runs exactly as fast as the sound.
+        mixer.render(audio.due().unwrap_or_else(Instant::now), audio, target, block);
     }
     out
 }
@@ -45,6 +52,7 @@ fn the_pitch_survives_the_change_of_rate() {
 #[test]
 fn resampling_leaves_a_clean_tone() {
     let mut audio = tone(44100, 1000.0, 0.2, 3.0);
+    audio.follow(audio.due().unwrap());
     let mut resampler = Resampler::default();
     let out: Vec<f32> =
         (0..48000).map(|_| resampler.next(&mut audio, 1.0 / 48000.0)[0]).skip(100).collect();
@@ -87,8 +95,7 @@ fn a_portable_radio_sounds_like_the_original_stations_on_one() {
 
 #[test]
 fn a_portable_radio_has_one_speaker() {
-    let mut audio = AudioBuffer::default();
-    audio.push(48000, &vec![[0.2, -0.2]; 48000 * 2]);
+    let mut audio = due_now(48000, &vec![[0.2, -0.2]; 48000 * 2]);
     let out = render(&mut Mixer::new(48000), &mut audio, OPEN, 1.5);
     assert!(rms(&out[48000..]) < 0.001, "opposite sides cancel out");
 }
@@ -122,7 +129,7 @@ fn changes_fade_instead_of_clicking() {
 #[test]
 fn no_station_is_silent() {
     let mut out = [[1.0; 2]; 480];
-    Mixer::new(48000).render(None, CABIN, &mut out);
+    Mixer::new(48000).render(Instant::now(), &mut AudioBuffer::default(), CABIN, &mut out);
     assert_eq!(out, [[0.0; 2]; 480]);
 }
 

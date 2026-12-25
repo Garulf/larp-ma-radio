@@ -1,56 +1,118 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `listen <address>` plays a station for half a minute: 10 s in the cabin, 10 s from beside the
-//! car, 5 s out of earshot and 5 s back in the cabin.
+//! `listen <server> <token file> <key file> [step]...` is a speaker of Music Assistant that nobody
+//! hears. Each step is what the radio is tuned to, and it says when sound comes and how loud:
+//! `radio`, `off`, the start of a playlist's name, `episode` for the newest of the first podcast,
+//! or `to=<seconds>` for a jump in it.
 
-#[cfg(windows)]
+use larp_ma_radio::http::Address;
+use larp_ma_radio::jukebox::Jukebox;
+use larp_ma_radio::mix::Mixer;
+use larp_ma_radio::music_assistant::Server;
+use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
+use larp_ma_radio::reception::Reception;
+use larp_ma_radio::scene::{CarRadio, Scene};
+use larp_ma_radio::speaker::Speaker;
+use larp_ma_radio::station::{Station, playlist_stations};
+use larp_ma_radio::tape::Tape;
+use std::sync::Arc;
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+
+const RATE: u32 = 48000;
+const BLOCK: usize = 480;
+const NAME: &str = "GTA VI";
+const AUDIBLE: f32 = 0.002;
+const MOST_WAIT: Duration = Duration::from_secs(40);
+const LISTENING: Duration = Duration::from_secs(4);
+
 fn main() {
-    use larp_ma_radio::config::parse;
-    use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
-    use larp_ma_radio::scene::{CarRadio, Scene};
-    use std::time::{Duration, Instant};
-
-    let address = std::env::args().nth(1).expect("usage: listen <address>");
-    let list = parse(&format!("station = {address}"));
-    assert!(list.problems.is_empty(), "{:?}", list.problems);
-
-    let (log, messages) = std::sync::mpsc::channel();
-    let (scenes, deck) = (SceneBoard::default(), SharedDeck::default());
-    let stations = list.stations.into_iter().map(Into::into).collect();
-    let mut player = Player::new(stations, scenes.clone(), SharedDeck::clone(&deck), log.clone());
-    std::thread::spawn(move || larp_ma_radio::output::run(deck, log));
-
-    let car = CarRadio { station: Some(0), powered: true, position: [0.0; 3] };
-    let cabin = Scene { seated: true, tuned: Some(0), car: Some(car), ..Scene::default() };
-    let outside = |metres| Scene {
-        seated: false,
-        tuned: None,
-        player: [metres, 0.0, 0.0],
-        camera_right: [1.0, 0.0, 0.0],
-        ..cabin
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let [server, token, key_file, steps @ ..] = &arguments[..] else {
+        panic!("usage: listen <server> <token file> <key file> [step]...");
     };
-    let start = Instant::now();
-    let mut last_place = "";
-    while start.elapsed() < Duration::from_secs(30) {
-        let (place, scene) = match start.elapsed().as_secs() {
-            0..10 => ("in the cabin", cabin),
-            10..20 => ("beside the car", outside(3.0)),
-            20..25 => ("out of earshot", outside(50.0)),
-            _ => ("back in the cabin", cabin),
-        };
-        if place != last_place {
-            println!("{:5.2} {place}", start.elapsed().as_secs_f32());
-            last_place = place;
-        }
-        scenes.post(Instant::now(), scene);
-        player.step(Instant::now(), Some(1.0));
-        for message in messages.try_iter() {
-            println!("{:5.2} {message}", start.elapsed().as_secs_f32());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
+    let address: Address = server.parse().expect("the server's address");
+    let token = std::fs::read_to_string(token).expect("the token file");
+    let server = Server::new(address.clone(), &token).expect("the token");
+    let reception = Reception::default();
+    let (say, messages) = channel();
+    let speaker = Speaker { server: address, name: NAME.to_owned(), key_file: key_file.into() };
+    std::thread::spawn({
+        let (reception, say) = (reception.clone(), say.clone());
+        move || speaker.run(reception, say)
+    });
+    let tape = Arc::new(Tape::new(server.podcasts().expect("the podcasts")));
+    let mut stations = vec![Station::speaker()];
+    stations.extend(playlist_stations(&server).expect("the playlists"));
+    let names: Vec<String> = stations.iter().map(|station| station.name.clone()).collect();
+    println!("stations {names:?}, podcasts {}", tape.shows().len());
+    let podcasts = stations.len();
+    stations.push(Station::podcasts(Arc::clone(&tape)));
+    let (scenes, deck) = (SceneBoard::default(), SharedDeck::default());
+    let jukebox = Jukebox::start(server, reception.clone(), say);
+    let board = Arc::clone(&deck);
+    let mut player =
+        Player::new(stations, NAME.to_owned(), jukebox, reception.clone(), scenes.clone(), board);
+    let mut mixer = Mixer::new(RATE);
+    let mut heard = Instant::now();
 
-#[cfg(not(windows))]
-fn main() {
-    eprintln!("listen plays through the Windows sound system; run it under Proton");
+    for step in steps {
+        let station = match step.as_str() {
+            "off" => None,
+            "radio" => Some(0),
+            "episode" => {
+                let episode = tape.shows()[0].episodes[0].track_list;
+                tape.play(episode, Instant::now()).then_some(podcasts)
+            }
+            jump if jump.starts_with("to=") => {
+                let seconds = jump[3..].parse().expect("a number of seconds");
+                tape.go_to(seconds, Instant::now() + Duration::from_secs(5));
+                Some(podcasts)
+            }
+            name => Some(names.iter().position(|known| known.starts_with(name)).expect("a name")),
+        };
+        println!("--- {step}");
+        let start = Instant::now();
+        let mut first = None;
+        let (mut energy, mut count) = (0.0, 0);
+        let mut lines = None;
+        while first.map_or(start.elapsed() < MOST_WAIT, |at: Instant| at.elapsed() < LISTENING) {
+            let car = CarRadio { station, powered: true, position: [0.0; 3] };
+            let scene = Scene { seated: true, tuned: station, car: Some(car), ..Scene::default() };
+            scenes.post(Instant::now(), scene);
+            player.step(Instant::now(), Some(1.0));
+            let (target, song) = {
+                let deck = deck.lock().unwrap();
+                (deck.target, deck.song.clone())
+            };
+            let mut out = [[0.0; 2]; BLOCK];
+            mixer.render(heard, &mut reception.audio(), target, &mut out);
+            if station.is_some()
+                && start.elapsed() > Duration::from_millis(500)
+                && out.iter().any(|frame| frame[0].abs() > AUDIBLE)
+            {
+                first = first.or_else(|| {
+                    println!("{:6.2} s: sound", start.elapsed().as_secs_f32());
+                    Some(Instant::now())
+                });
+            }
+            if first.is_some() {
+                energy += out.iter().map(|frame| frame[0] * frame[0]).sum::<f32>();
+                count += out.len();
+            }
+            if song != lines {
+                let shown =
+                    song.as_ref().map(|(_, song)| format!("{} / {}", song.title, song.artist));
+                println!("{:6.2} s: {}", start.elapsed().as_secs_f32(), shown.unwrap_or_default());
+                lines = song;
+            }
+            messages.try_iter().for_each(|text| println!("       {text}"));
+            if station.is_none() && start.elapsed() > Duration::from_secs(7) {
+                break;
+            }
+            heard += Duration::from_secs(1) * BLOCK as u32 / RATE;
+            std::thread::sleep(heard.saturating_duration_since(Instant::now()));
+        }
+        let level = 10.0 * (energy / count.max(1) as f32 + 1e-12).log10();
+        println!("       level {level:.1} dB, episode at {:.1} s", tape.position());
+    }
 }

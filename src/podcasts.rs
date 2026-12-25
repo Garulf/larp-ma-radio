@@ -5,8 +5,7 @@ use std::collections::HashSet;
 
 /// The station on which the game plays its own podcasts, and which is ours while one of ours is on.
 pub const STATION: u32 = 0x4854_8c26;
-/// Podcasts beyond these would have no picture.
-pub const MOST_SHOWS: usize = crate::artwork::SHOW_SLOTS.len();
+pub const MOST_SHOWS: usize = 20;
 pub const MOST_EPISODES: usize = 20;
 
 #[derive(Debug, Clone, PartialEq)]

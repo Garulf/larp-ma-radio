@@ -2,11 +2,11 @@
 //! Follows the game and keeps the right station playing. Nothing here runs on a game thread.
 
 use crate::director::{Director, Target};
+use crate::jukebox::{Jukebox, Media, Status, Wish};
+use crate::reception::Reception;
 use crate::scene::Scene;
 use crate::song::Song;
 use crate::station::Station;
-use crate::station_stream::{SharedBuffer, StationStream};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 /// longer, since a slow frame should not interrupt them.
 const STALE_AROUND: Duration = Duration::from_millis(400);
 const STALE_IN_THE_EARS: Duration = Duration::from_millis(2500);
+/// How long the selection must rest beside a station before it is started ahead. A wrong guess
+/// holds up the right one, since the server does one thing after the other.
+const REST: Duration = Duration::from_millis(300);
 const UNDER_SPEECH: f32 = 0.48;
 
 /// The latest look at the game, handed over by the script.
@@ -36,7 +39,6 @@ impl SceneBoard {
 /// What the sound output should be playing right now.
 #[derive(Default)]
 pub struct Deck {
-    pub audio: Option<SharedBuffer>,
     pub target: Target,
     /// The station that is on and its song.
     pub song: Option<(usize, Song)>,
@@ -46,46 +48,68 @@ pub type SharedDeck = Arc<Mutex<Deck>>;
 
 pub struct Player {
     stations: Vec<Station>,
-    log: Sender<String>,
+    /// What Music Assistant calls the game.
+    speaker: String,
+    jukebox: Jukebox,
+    reception: Reception,
     scenes: SceneBoard,
     deck: SharedDeck,
     director: Director,
-    /// The station that is on and those that may be next.
-    streams: Vec<(usize, StationStream)>,
+    last_station: Option<usize>,
+    /// The station beside the selection and since when it is.
+    beside: Option<(usize, Instant)>,
 }
 
 impl Player {
     pub fn new(
         stations: Vec<Station>,
+        speaker: String,
+        jukebox: Jukebox,
+        reception: Reception,
         scenes: SceneBoard,
         deck: SharedDeck,
-        log: Sender<String>,
     ) -> Self {
-        Self { stations, log, scenes, deck, director: Director::default(), streams: Vec::new() }
+        Self {
+            stations,
+            speaker,
+            jukebox,
+            reception,
+            scenes,
+            deck,
+            director: Director::default(),
+            last_station: None,
+            beside: None,
+        }
     }
 
     /// `volume` is the game's radio volume, or none while the game is paused.
     pub fn step(&mut self, now: Instant, volume: Option<f32>) {
         let scene = self.scenes.fresh(now).filter(|_| volume.is_some());
         let heard = scene.and_then(|scene| scene.audible());
-        let is_ready = |station| self.streams.iter().any(|(known, _)| *known == station);
+        let is_ready = heard.is_some_and(|heard| self.is_on(heard.station));
         let (station, target) = self.director.step(now, heard, is_ready);
-        let nearby = scene.map(|scene| scene.nearby).unwrap_or_default();
-        let browsing = nearby.iter().any(Option::is_some);
-        let selected = heard.map(|heard| heard.station).filter(|_| browsing);
-        self.receive(selected.into_iter().chain(station).chain(nearby.into_iter().flatten()));
-        let playing = self.streams.iter().find(|(index, _)| Some(*index) == station);
-        let level = volume.unwrap_or(0.0) * scene.map_or(1.0, |scene| ducking(&scene));
-        if let (Some(heard), Some((index, _))) = (heard, playing)
-            && heard.station == *index
-            && let Some(tape) = self.stations[*index].tape()
-        {
-            tape.heard(now);
+        if self.last_station != station {
+            self.last_station = station;
+            if let Some(tape) = self.tape_of(station) {
+                tape.rejoin();
+            }
         }
-        let song = playing.and_then(|(index, stream)| Some((*index, stream.song()?)));
+        let media = station.and_then(|station| self.stations.get(station)?.media());
+        let beside = scene.and_then(|scene| scene.nearby.into_iter().flatten().next());
+        let ahead = self.ahead(now, beside);
+        let wanted = media.clone().map(|media| Wish { media, ahead: false });
+        self.jukebox.wish(wanted.or(ahead));
+
+        let status = media.as_ref().map(|media| self.jukebox.status(media));
+        let is_on = status == Some(Status::On);
+        if is_on && heard.map(|heard| heard.station) == station {
+            self.note_episode(now, station, media.as_ref());
+        }
+        let level = volume.unwrap_or(0.0)
+            * scene.map_or(1.0, |scene| ducking(&scene))
+            * if is_on { self.reception.level() } else { 0.0 };
         *self.deck.lock().unwrap() = Deck {
-            song,
-            audio: playing.map(|(_, stream)| stream.buffer()),
+            song: station.zip(status.and_then(|status| self.song(status))),
             target: Target {
                 left: target.left * level,
                 right: target.right * level,
@@ -93,27 +117,44 @@ impl Player {
             },
         };
     }
-}
 
-impl Player {
-    /// Keeps connections to these stations only. Where two exclude each other, the first wins.
-    fn receive(&mut self, stations: impl Iterator<Item = usize>) {
-        let mut wanted: Vec<usize> = Vec::new();
-        for index in stations {
-            let Some(station) = self.stations.get(index) else { continue };
-            let taken = |other: &usize| *other == index || station.excludes(&self.stations[*other]);
-            if !wanted.iter().any(taken) {
-                wanted.push(index);
-            }
+    fn is_on(&self, station: usize) -> bool {
+        let media = self.stations.get(station).and_then(Station::media);
+        media.is_some_and(|media| self.jukebox.status(&media) == Status::On)
+    }
+
+    fn tape_of(&self, station: Option<usize>) -> Option<&crate::tape::Tape> {
+        self.stations.get(station?)?.tape().map(|tape| &**tape)
+    }
+
+    /// What to start before the selection reaches it.
+    fn ahead(&mut self, now: Instant, beside: Option<usize>) -> Option<Wish> {
+        self.beside = beside.map(|station| match self.beside {
+            Some((known, since)) if known == station => (station, since),
+            _ => (station, now),
+        });
+        let (station, since) = self.beside?;
+        let media = self.stations.get(station)?.media()?;
+        (now.duration_since(since) >= REST).then_some(Wish { media, ahead: true })
+    }
+
+    fn note_episode(&self, now: Instant, station: Option<usize>, media: Option<&Media>) {
+        if let (Some(tape), Some(Media::Episode(order)), Some(position)) =
+            (self.tape_of(station), media, self.reception.position(now))
+        {
+            tape.heard(order.turn, position, now);
         }
-        let mut open = std::mem::take(&mut self.streams);
-        open.retain(|(index, _)| wanted.contains(index));
-        for index in wanted {
-            let stream = match open.iter().position(|(known, _)| *known == index) {
-                Some(place) => open.swap_remove(place).1,
-                None => StationStream::start(self.stations[index].clone(), self.log.clone()),
-            };
-            self.streams.push((index, stream));
+    }
+
+    /// What is on, or else why nothing is heard.
+    fn song(&self, status: Status) -> Option<Song> {
+        match status {
+            Status::On => self.reception.song(),
+            Status::Starting => Song::new("Tuning in", ""),
+            Status::Silent => {
+                Song::new("Nothing is playing", &format!("Play something on {}", self.speaker))
+            }
+            Status::Failed(problem) => Song::new("Can't be played", &problem),
         }
     }
 }

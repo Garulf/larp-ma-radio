@@ -130,8 +130,6 @@ fn a_picture_file_has_the_stations_name() {
 }
 
 #[test]
-fn no_two_stations_share_a_slot() {
-    for (at, slot) in SLOTS.iter().enumerate() {
-        assert!(SLOTS[..at].iter().all(|other| other.picture != slot.picture));
-    }
+fn the_game_is_told_the_size_of_the_pictures() {
+    assert_eq!(DESCRIPTION[..6], [0, 2, 0, 2, 1, 0]);
 }

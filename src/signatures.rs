@@ -30,9 +30,25 @@ pub struct Function {
     pub start: [u8; 16],
 }
 
+impl Function {
+    /// Whether the running game has this function.
+    pub fn is_there(&self, read: impl Fn(u64, &mut [u8]) -> bool, base: u64) -> bool {
+        let mut actual = [0; 16];
+        read(base + self.place, &mut actual) && actual == self.start
+    }
+}
+
 const fn function(place: u64, start: u128) -> Function {
     Function { place, start: start.to_be_bytes() }
 }
+
+/// Gives a script or menu one of the interface's pictures by its key.
+pub const STORE_PICTURE: Function = function(0x403_7a10, 0x41565657534883ec584889cf4c89c14d);
+/// Makes such a picture from a texture.
+pub const PICTURE_FROM_TEXTURE: Function = function(0x403_6f20, 0x415741564154565755534883ec60c5f8);
+/// Gives the memory for the pixels of a downloaded picture.
+pub const PIXEL_MEMORY: Function = function(0x196_2d10, 0x4157415641554154565755534883ec48);
+pub const CREATE_TEXTURE: Function = function(0x520_4e60, 0xe94b7014fbcccccccccccccccccccccc);
 
 /// These are checked as they are used, since the stations play without them. First the song and the
 /// artist under a station's name.

@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::live_game::{LiveGame, Settings};
 use crate::now_playing::NowPlaying;
-use crate::{podcast_calls, podcast_list, wheel_look};
-use larp_ma_radio::artwork;
-use larp_ma_radio::config::{self, MAX_STATIONS, StationList, TOKEN_FILE};
+use crate::{pictures, podcast_calls, podcast_list, wheel_look};
+use larp_ma_radio::config::{self, Config, KEY_FILE, TOKEN_FILE};
+use larp_ma_radio::jukebox::Jukebox;
 use larp_ma_radio::music_assistant::Server;
 use larp_ma_radio::output;
 use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
 use larp_ma_radio::podcasts;
+use larp_ma_radio::reception::Reception;
 use larp_ma_radio::registry::{NewStation, Outcome, Registry};
-use larp_ma_radio::station::{Station, playlist_stations, podcast_station};
+use larp_ma_radio::speaker::Speaker;
+use larp_ma_radio::station::{Station, playlist_stations};
+use larp_ma_radio::tape::Tape;
 use larp_ma_radio::tiles::{Tile, Wheel};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HMODULE;
@@ -22,7 +26,7 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetModuleHandleExW,
 };
 
-const STATION_LIST: &str = "larp-ma-radio.txt";
+const CONFIG: &str = "larp-ma-radio.txt";
 const FIRST_KEY: u32 = 0x4d41_5231;
 const LOOK_INTERVAL_MS: u32 = 50;
 const LOOKS_PER_TABLE_CHECK: u32 = 5;
@@ -40,33 +44,43 @@ fn run() {
     let Some((module, folder)) = own_module() else {
         return log("the mod's folder is unknown; nothing was changed");
     };
-    let Lineup { mut stations, podcasts } = match read_lineup(&folder) {
-        Ok(lineup) if !lineup.stations.is_empty() || lineup.podcasts.is_some() => lineup,
-        Ok(_) => return log(&format!("{STATION_LIST} has no usable station; nothing was changed")),
+    let (server, speaker) = match find_server(&folder) {
+        Ok(found) => found,
         Err(problem) => return log(&format!("{problem}; nothing was changed")),
     };
     let mut game = match LiveGame::attach() {
         Ok(game) => game,
         Err(reason) => return log(&format!("{reason}; nothing was changed")),
     };
+    let (reception, deck, (say, messages)) =
+        (Reception::default(), SharedDeck::default(), channel());
+    let name = speaker.name.clone();
+    std::thread::spawn({
+        let (reception, say) = (reception.clone(), Sender::clone(&say));
+        move || speaker.run(reception, say)
+    });
+    let (mut stations, tape) = read_lineup(&server);
     log(&format!("game code matches; adding {} station(s)", stations.len()));
 
     let scenes = SceneBoard::default();
     let keys: Vec<NewStation> =
         (FIRST_KEY..).take(stations.len()).map(|key| NewStation { key }).collect();
-    let tiles = wheel_look::prepare(&folder, &stations, &keys);
-    let tape = podcasts.as_ref().and_then(Station::tape).cloned();
+    let mut tiles = wheel_look::prepare(&folder, &stations, &keys);
     let entries = tape.as_ref().map(|tape| wheel_look::prepare_podcasts(&folder, tape.shows()));
-    stations.extend(podcasts);
-    let deck = SharedDeck::default();
-    let (say, messages) = channel();
-    start_playback(
-        stations,
-        scenes.clone(),
-        SharedDeck::clone(&deck),
-        game.settings(),
-        Sender::clone(&say),
-    );
+    if !pictures::attach(module) {
+        log("the stations have no pictures: the game's code differs");
+        tiles.clear();
+    }
+    stations.extend(tape.clone().map(Station::podcasts));
+    let jukebox = Jukebox::start(server, reception.clone(), Sender::clone(&say));
+    let board = SharedDeck::clone(&deck);
+    let player = Player::new(stations, name, jukebox, reception.clone(), scenes.clone(), board);
+    let settings = game.settings();
+    std::thread::spawn(move || follow_game(player, settings));
+    std::thread::spawn({
+        let (deck, say) = (SharedDeck::clone(&deck), Sender::clone(&say));
+        move || output::run(deck, reception, say)
+    });
     let mut now_playing = NowPlaying::attach(module);
     if now_playing.is_none() {
         log("song titles can't be shown: the game's code differs");
@@ -148,20 +162,6 @@ impl TableWatcher {
     }
 }
 
-/// Starts the threads that stream, mix and play. What they have to say goes to `log`, because only
-/// the script may write to the log itself.
-fn start_playback(
-    stations: Vec<Station>,
-    scenes: SceneBoard,
-    deck: SharedDeck,
-    settings: Settings,
-    log: Sender<String>,
-) {
-    let player = Player::new(stations, scenes, SharedDeck::clone(&deck), Sender::clone(&log));
-    std::thread::spawn(move || follow_game(player, settings));
-    std::thread::spawn(move || output::run(deck, log));
-}
-
 fn follow_game(mut player: Player, settings: Settings) {
     loop {
         player.step(Instant::now(), settings.radio_volume());
@@ -169,75 +169,41 @@ fn follow_game(mut player: Player, settings: Settings) {
     }
 }
 
-struct Lineup {
-    /// Those in the player's list, and then the playlists.
-    stations: Vec<Station>,
-    /// What plays them, which is not on the wheel.
-    podcasts: Option<Station>,
+/// Music Assistant and the speaker the game is to be, as the player's files say.
+fn find_server(folder: &Path) -> Result<(Server, Speaker), String> {
+    let Config { server, speaker, problems } = config::parse(&read_text(folder, CONFIG)?);
+    problems.iter().for_each(|problem| log(&format!("{CONFIG} {problem}")));
+    let address = server.ok_or_else(|| format!("{CONFIG} needs @server"))?;
+    let server = Server::new(address.clone(), &read_text(folder, TOKEN_FILE)?)?;
+    let key_file = folder.join(KEY_FILE);
+    Ok((server, Speaker { server: address, name: speaker, key_file }))
 }
 
-fn read_lineup(folder: &Path) -> Result<Lineup, String> {
-    let mut list = read_station_list(folder)?;
-    let mut stations: Vec<Station> = list.stations.drain(..).map(Into::into).collect();
-    let mut podcasts = None;
-    match find_server(folder, &mut list) {
-        Ok(Some(server)) => {
-            let covers = artwork::SLOTS.len().saturating_sub(stations.len());
-            let answers = ask(server, list, covers);
-            stations.extend(answers.playlists.into_iter().flatten());
-            podcasts = answers.podcasts;
-        }
-        Ok(None) => {}
-        Err(problem) => log(&format!("no playlists or podcasts: {problem}")),
-    }
-    if stations.len() > MAX_STATIONS {
-        log(&format!("only the first {MAX_STATIONS} stations and playlists are used"));
-        stations.truncate(MAX_STATIONS);
-    }
-    Ok(Lineup { stations, podcasts })
+fn read_text(folder: &Path, file: &str) -> Result<String, String> {
+    let text = std::fs::read(folder.join(file)).map_err(|error| format!("{file}: {error}"))?;
+    Ok(String::from_utf8_lossy(&text).into_owned())
 }
 
-/// Music Assistant, if the list says to use it.
-fn find_server(folder: &Path, list: &mut StationList) -> Result<Option<Server>, String> {
-    let wanted = !list.playlists.is_empty() || list.podcasts.is_some();
-    let address = match (list.server.take(), wanted) {
-        (Some(address), true) => address,
-        (None, false) => return Ok(None),
-        _ => return Err(format!("{STATION_LIST} needs @server and also @playlists or @podcasts")),
-    };
-    let token = std::fs::read_to_string(folder.join(TOKEN_FILE))
-        .map_err(|error| format!("{TOKEN_FILE}: {error}"))?;
-    Ok(Some(Server::new(address, &token)?))
-}
-
-struct Answers {
-    playlists: Option<Vec<Station>>,
-    podcasts: Option<Station>,
-}
-
-/// Asks for both at once, and waits so long that the game still starts in good time.
-fn ask(server: Server, list: StationList, covers: usize) -> Answers {
+/// The stations of the wheel, and the podcasts. Asks for both at once, and waits so long that the
+/// game still starts in good time.
+fn read_lineup(server: &Server) -> (Vec<Station>, Option<Arc<Tape>>) {
     let deadline = Instant::now() + PATIENCE_FOR_SERVER;
-    let StationList { playlists, podcasts, .. } = list;
-    let podcasts = podcasts.map(|broadcast| {
-        let server = server.clone();
-        in_background(move || podcast_station(server, broadcast))
-    });
-    let playlists = (!playlists.is_empty())
-        .then(|| in_background(move || playlist_stations(&server, &playlists, covers)));
-    Answers {
-        playlists: playlists.and_then(|answer| wait_for("playlists", answer, deadline)),
-        podcasts: podcasts.and_then(|answer| wait_for("podcasts", answer, deadline)),
-    }
+    let playlists = in_background(server.clone(), playlist_stations);
+    let podcasts = in_background(server.clone(), Server::podcasts);
+    let mut stations = vec![Station::speaker()];
+    stations.extend(wait_for("playlists", playlists, deadline).into_iter().flatten());
+    let shows = wait_for("podcasts", podcasts, deadline).filter(|shows| !shows.is_empty());
+    (stations, shows.map(|shows| Arc::new(Tape::new(shows))))
 }
 
 type Answer<T> = Result<T, String>;
 
 fn in_background<T: Send + 'static>(
-    work: impl FnOnce() -> Answer<T> + Send + 'static,
+    server: Server,
+    ask: fn(&Server) -> Answer<T>,
 ) -> Receiver<Answer<T>> {
     let (sender, receiver) = channel();
-    std::thread::spawn(move || sender.send(work()));
+    std::thread::spawn(move || sender.send(ask(&server)));
     receiver
 }
 
@@ -254,14 +220,6 @@ fn wait_for<T>(what: &str, answer: Receiver<Answer<T>>, deadline: Instant) -> Op
     None
 }
 
-fn read_station_list(folder: &Path) -> Result<StationList, String> {
-    let path = folder.join(STATION_LIST);
-    let text = std::fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let list = config::parse(&String::from_utf8_lossy(&text));
-    list.problems.iter().for_each(|problem| log(&format!("{STATION_LIST} {problem}")));
-    Ok(list)
-}
-
 /// This module and the folder it is in. It also stays loaded from here on, because its threads would
 /// crash the game if ViceHook's reload key unloaded it.
 fn own_module() -> Option<(HMODULE, PathBuf)> {
@@ -271,7 +229,7 @@ fn own_module() -> Option<(HMODULE, PathBuf)> {
     let length = unsafe {
         GetModuleHandleExW(
             GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-            STATION_LIST.as_ptr().cast(),
+            CONFIG.as_ptr().cast(),
             &mut module,
         );
         GetModuleFileNameW(module, path.as_mut_ptr(), path.len() as u32) as usize

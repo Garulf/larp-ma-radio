@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The parts of Music Assistant's API that turn playlists into stations and play podcasts.
+//! The parts of Music Assistant's API that find playlists and podcasts and play them on a speaker.
 
-use crate::http::{self, StreamUrl};
+use crate::http::{self, Address};
 use crate::podcasts::{Episode, MOST_EPISODES, MOST_SHOWS, Numbers, Show};
 use crate::song::line;
 use serde_json::{Value, json};
-use std::sync::{Mutex, PoisonError};
 
 const API: &str = "/api";
 const LIST: &str = "music/playlists/library_items";
 const PODCASTS: &str = "music/podcasts/library_items";
 const EPISODES: &str = "music/podcasts/podcast_episodes";
-const BROADCAST: &str = "web_broadcast";
 const SMART: &str = "smart_playlist";
 const MOST_PLAYLISTS: u32 = 500;
 const COVER_SIZE: u32 = 512;
@@ -19,7 +17,7 @@ const COVER_SIZE: u32 = 512;
 /// The server and the access token to use it with. The token must never reach the log.
 #[derive(Clone)]
 pub struct Server {
-    address: StreamUrl,
+    address: Address,
     token: String,
 }
 
@@ -31,9 +29,18 @@ pub struct Playlist {
     pub cover: Option<String>,
 }
 
+/// The state of a player's queue.
+#[derive(Debug, PartialEq)]
+pub struct Queue {
+    pub id: String,
+    pub is_playing: bool,
+    /// The playlist it was filled from, or else the one thing that is on.
+    pub holds: Option<String>,
+}
+
 impl Server {
     /// `token` is the text of the token file.
-    pub fn new(address: StreamUrl, token: &str) -> Result<Self, &'static str> {
+    pub fn new(address: Address, token: &str) -> Result<Self, &'static str> {
         let token = token.trim_start_matches('\u{feff}').trim();
         if token.is_empty() || !token.chars().all(|c| c.is_ascii_graphic()) {
             return Err("the token file must hold one access token and nothing else");
@@ -91,19 +98,76 @@ impl Server {
     }
 
     /// Where an episode was left, on whatever device, in seconds.
-    fn resume_position(&self, uri: &str) -> Result<f32, String> {
+    pub fn resume_position(&self, uri: &str) -> Result<f32, String> {
         self.ask("music/item_by_uri", json!({"uri": uri})).map(|episode| resume_of(&episode))
+    }
+
+    /// The queue of the speaker with this id.
+    pub fn queue_of(&self, speaker: &str) -> Result<String, String> {
+        let players = self.ask("players/all", json!({}))?;
+        let is_ours = |player: &&Value| {
+            entries(&player["protocols"]).any(|known| known["protocol_id"] == speaker)
+        };
+        let ours = entries(&players).find(is_ours);
+        let id = ours.and_then(|player| player["player_id"].as_str());
+        id.map(str::to_owned).ok_or_else(|| "Music Assistant does not list the speaker".to_owned())
+    }
+
+    pub fn queue(&self, id: String) -> Result<Queue, String> {
+        let queue = self.ask("player_queues/get", json!({"queue_id": id}))?;
+        let source = &queue["sources"][0]["uri"];
+        let item = &queue["current_item"]["media_item"]["uri"];
+        Ok(Queue {
+            id,
+            is_playing: queue["state"] == "playing",
+            holds: source.as_str().or(item.as_str()).map(str::to_owned),
+        })
+    }
+
+    /// Fills a queue with one playlist or episode and starts it.
+    pub fn play(&self, queue: &str, uri: &str, shuffle: bool) -> Result<(), String> {
+        let media = json!({
+            "queue_id": queue, "media": uri, "option": "replace", "shuffle": shuffle,
+        });
+        self.ask("player_queues/play_media", media).map(drop)
+    }
+
+    /// Makes a queue start over at its end.
+    pub fn repeat(&self, queue: &str) -> Result<(), String> {
+        let repeat = json!({"queue_id": queue, "repeat_mode": "all"});
+        self.ask("player_queues/repeat", repeat).map(drop)
+    }
+
+    /// Goes to a place in what is on, in seconds, and plays from there.
+    pub fn seek(&self, queue: &str, seconds: f32) -> Result<(), String> {
+        // The server takes the start of an episode to mean where it was left.
+        let position = seconds.max(1.0) as u32;
+        let seek = json!({"queue_id": queue, "position": position});
+        self.ask("player_queues/seek", seek).map(drop)
+    }
+
+    pub fn pause(&self, queue: &str) -> Result<(), String> {
+        self.ask("player_queues/pause", json!({"queue_id": queue})).map(drop)
+    }
+
+    pub fn go_on(&self, queue: &str) -> Result<(), String> {
+        self.ask("player_queues/play", json!({"queue_id": queue})).map(drop)
     }
 
     fn ask(&self, command: &str, args: Value) -> Result<Value, String> {
         let question = json!({"message_id": "1", "command": command, "args": args}).to_string();
-        let answer = http::post_json(&self.address.at(API), &self.token, &question);
-        let answer = answer.map_err(|problem| match problem.contains("answered 401") {
-            true => "Music Assistant refused the token".to_owned(),
-            false => format!("Music Assistant: {command}: {problem}"),
-        })?;
-        serde_json::from_slice(&answer)
-            .map_err(|_| format!("Music Assistant: {command}: the answer is not JSON"))
+        let answer = http::post_json(&self.address.at(API), &self.token, &question)
+            .map_err(|problem| format!("Music Assistant: {command}: {problem}"))?;
+        let json = serde_json::from_slice::<Value>(&answer.body);
+        if answer.is_ok() {
+            return json.map_err(|_| format!("Music Assistant: {command}: the answer is not JSON"));
+        }
+        if answer.status == "401" {
+            return Err("Music Assistant refused the token".to_owned());
+        }
+        let details = json.ok().and_then(|json| Some(json["details"].as_str()?.to_owned()));
+        let problem = details.unwrap_or_else(|| format!("{command}: error {}", answer.status));
+        Err(format!("Music Assistant: {problem}"))
     }
 
     /// The picture the server shows for a playlist.
@@ -113,7 +177,9 @@ impl Server {
 
     fn picture(&self, id: Option<&str>) -> Option<Vec<u8>> {
         let id = id?;
-        http::get(&self.address.at(&format!("/imageproxy/{id}?size={COVER_SIZE}&fmt=jpeg"))).ok()
+        let path = format!("/imageproxy/{id}?size={COVER_SIZE}&fmt=jpeg");
+        let answer = http::get(&self.address.at(&path)).ok()?;
+        answer.is_ok().then_some(answer.body)
     }
 }
 
@@ -156,88 +222,6 @@ fn entries(list: &Value) -> impl Iterator<Item = &Value> {
 
 fn is_smart(playlist: &Value) -> bool {
     entries(&playlist["provider_mappings"]).any(|mapping| mapping["provider_domain"] == SMART)
-}
-
-/// A Web Broadcast station that plays one thing or another, as asked.
-pub struct Jukebox {
-    server: Server,
-    station: StreamUrl,
-    state: Mutex<State>,
-}
-
-#[derive(Default)]
-struct State {
-    queue: Option<String>,
-    /// The playlist or episode last put on.
-    media: Option<String>,
-}
-
-impl Jukebox {
-    pub fn new(server: Server, station: StreamUrl) -> Self {
-        Self { server, station, state: Mutex::default() }
-    }
-
-    pub fn station(&self) -> &StreamUrl {
-        &self.station
-    }
-
-    /// Puts a playlist on, unless it was the last one put on. `wanted` is asked again once an
-    /// earlier playlist is dealt with, as the player may have tuned on by then.
-    pub fn put_on(&self, playlist: &str, wanted: impl Fn() -> bool) -> Result<(), String> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if !wanted() || state.media.as_deref() == Some(playlist) {
-            return Ok(());
-        }
-        let queue = self.queue(&mut state)?;
-        state.media = None;
-        let media = json!({
-            "queue_id": queue, "media": playlist, "option": "replace", "shuffle": true,
-        });
-        self.server.ask("player_queues/play_media", media)?;
-        let repeat = json!({"queue_id": queue, "repeat_mode": "all"});
-        self.server.ask("player_queues/repeat", repeat)?;
-        state.media = Some(playlist.to_owned());
-        Ok(())
-    }
-
-    /// Puts an episode on at a position in seconds, or else where the server has it. Gives the
-    /// position it is put on at.
-    pub fn put_on_episode(&self, uri: &str, from: Option<f32>) -> Result<f32, String> {
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let queue = self.queue(&mut state)?;
-        let resume = self.server.resume_position(uri)?;
-        let from = from.unwrap_or(resume);
-        // Until all is done, what is on is not known.
-        if state.media.take().as_deref() != Some(uri) {
-            let media = json!({"queue_id": queue, "media": uri, "option": "replace"});
-            self.server.ask("player_queues/play_media", media)?;
-        }
-        // The server takes the start of an episode to mean where it was left.
-        let position = from.max(1.0) as u32;
-        let seek = json!({"queue_id": queue, "position": position});
-        self.server.ask("player_queues/seek", seek)?;
-        state.media = Some(uri.to_owned());
-        Ok(from)
-    }
-
-    fn queue(&self, state: &mut State) -> Result<String, String> {
-        match &state.queue {
-            Some(queue) => Ok(queue.clone()),
-            None => Ok(state.queue.insert(self.find_queue()?).clone()),
-        }
-    }
-
-    fn find_queue(&self) -> Result<String, String> {
-        let players = self.server.ask("players/all", json!({}))?;
-        let protocol = format!("{BROADCAST}_{}", self.station.file_stem());
-        let ours = entries(&players).find(|player| {
-            player["provider"] == BROADCAST
-                && entries(&player["protocols"]).any(|known| known["protocol_id"] == protocol)
-        });
-        ours.and_then(|player| Some(player["player_id"].as_str()?.to_owned())).ok_or_else(|| {
-            format!("Music Assistant has no Web Broadcast station at {}", self.station)
-        })
-    }
 }
 
 #[cfg(test)]

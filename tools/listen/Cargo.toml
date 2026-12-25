@@ -3,8 +3,8 @@ name = "listen"
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Plays a station the way the mod does, without the game"
+description = "Uses the speaker the way the game does, without the game and without a sound"
 publish = false
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 larp-ma-radio = { path = "../.." }

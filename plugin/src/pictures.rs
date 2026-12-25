@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Pictures of our own among those of the game's interface. The game asks for a picture by its key,
+//! and for a key of ours it gets one made from our pixels. All its own pictures stay as they are.
+
+use crate::hook::Original;
+use crate::live_game::read_memory;
+use larp_ma_radio::artwork::DESCRIPTION;
+use larp_ma_radio::signatures::{
+    CREATE_TEXTURE, PICTURE_FROM_TEXTURE, PIXEL_MEMORY, STORE_PICTURE,
+};
+use std::ffi::c_void;
+use std::sync::{Mutex, PoisonError};
+use vicehook::sys;
+use windows_sys::Win32::Foundation::HMODULE;
+
+/// The game's keys are spread evenly over 64 bits, so that none is likely to be near this.
+const FIRST_KEY: u64 = 0x4d41_5250_4943_0001;
+
+/// Where the source keeps what makes its pictures.
+const PICTURE_MAKER: usize = 0x18;
+/// Where a request says what the picture is for.
+const PURPOSE: usize = 0x10;
+
+type StorePicture =
+    unsafe extern "system" fn(*const u8, *const u8, u64, *const [f32; 4]) -> *mut c_void;
+type PictureFromTexture = unsafe extern "system" fn(
+    maker: u64,
+    texture: u64,
+    fallback: u32,
+    purpose: u32,
+    flags: u32,
+    key: u64,
+    area: *const [f32; 4],
+) -> *mut c_void;
+type PixelMemory = unsafe extern "system" fn(size: u64, kind: u8) -> *mut u8;
+type CreateTexture = unsafe extern "system" fn(
+    owner: u64,
+    description: *const [u8; 14],
+    cpu: u8,
+    mapping: u32,
+    content: *const Content,
+    bind: u32,
+    gpu: u8,
+    clear: *const [u8; 16],
+    packed: u64,
+    existing: u64,
+) -> u64;
+
+/// Where the pixels of a new texture are.
+#[repr(C)]
+#[derive(Default)]
+struct Content {
+    unused: [u64; 2],
+    pixels: u64,
+    size: u64,
+    rest: [u64; 2],
+}
+
+enum Picture {
+    Pixels(Vec<u8>),
+    /// The game's object, which stays for as long as the game runs. 0 if it could not be made.
+    Texture(u64),
+}
+
+static PICTURES: Mutex<Vec<Picture>> = Mutex::new(Vec::new());
+static STORE: Original = Original::new();
+
+/// Lets the game find our pictures, if its code is as expected.
+pub fn attach(module: HMODULE) -> bool {
+    let base = base();
+    let called = [PICTURE_FROM_TEXTURE, PIXEL_MEMORY, CREATE_TEXTURE];
+    called.iter().all(|function| function.is_there(read_memory, base))
+        // SAFETY: ours takes and gives what `StorePicture` says, as the game's does.
+        && unsafe { STORE.hook(module, STORE_PICTURE, store_picture as *const c_void) }
+}
+
+/// Adds a picture as `artwork::prepare` makes it, and gives its key.
+pub fn add(pixels: Vec<u8>) -> u64 {
+    let mut pictures = PICTURES.lock().unwrap_or_else(PoisonError::into_inner);
+    pictures.push(Picture::Pixels(pixels));
+    FIRST_KEY + (pictures.len() - 1) as u64
+}
+
+fn base() -> u64 {
+    // SAFETY: a plain query of ViceHook.
+    unsafe { sys::getGameBase() as u64 }
+}
+
+unsafe extern "system" fn store_picture(
+    source: *const u8,
+    request: *const u8,
+    key: u64,
+    area: *const [f32; 4],
+) -> *mut c_void {
+    if let Some(texture) = texture_of(key) {
+        // SAFETY: the game calls this with its own source and request, from which its code reads
+        // the same places. `attach` checked the function.
+        return unsafe {
+            let make: PictureFromTexture = std::mem::transmute(base() + PICTURE_FROM_TEXTURE.place);
+            let maker = source.add(PICTURE_MAKER).cast::<u64>().read();
+            let purpose = request.add(PURPOSE).cast::<u32>().read();
+            let area = area.read_unaligned();
+            // Without a key the game does not try to stream it.
+            make(maker, texture, 0, purpose, 0x3f_ffff, 0, &area)
+        };
+    }
+    let Some(original) = STORE.get() else { return std::ptr::null_mut() };
+    // SAFETY: this is the game's function as it was, with the game's own arguments.
+    unsafe {
+        std::mem::transmute::<*mut c_void, StorePicture>(original)(source, request, key, area)
+    }
+}
+
+/// The texture for a key of ours, which is made when it is first asked for.
+fn texture_of(key: u64) -> Option<u64> {
+    let index = usize::try_from(key.checked_sub(FIRST_KEY)?).ok()?;
+    let mut pictures = PICTURES.lock().unwrap_or_else(PoisonError::into_inner);
+    let picture = pictures.get_mut(index)?;
+    if let Picture::Pixels(pixels) = picture {
+        *picture = Picture::Texture(make_texture(pixels));
+    }
+    match picture {
+        Picture::Texture(texture) if *texture != 0 => Some(*texture),
+        _ => None,
+    }
+}
+
+fn make_texture(pixels: &[u8]) -> u64 {
+    const GRAPHICS: u8 = 3;
+    const FIXED: u32 = 2;
+    const READ_BY_SHADERS: u32 = 8;
+    // SAFETY: `attach` checked both functions, which the game calls in this way for the pictures it
+    // downloads. The memory has room for the pixels and is never given back.
+    unsafe {
+        let pixel_memory: PixelMemory = std::mem::transmute(base() + PIXEL_MEMORY.place);
+        let create: CreateTexture = std::mem::transmute(base() + CREATE_TEXTURE.place);
+        let memory = pixel_memory(pixels.len() as u64, GRAPHICS);
+        if memory.is_null() {
+            return 0;
+        }
+        memory.copy_from_nonoverlapping(pixels.as_ptr(), pixels.len());
+        let content =
+            Content { pixels: memory as u64, size: pixels.len() as u64, ..Content::default() };
+        create(0, &DESCRIPTION, 1, FIXED, &content, READ_BY_SHADERS, 0, &[0; 16], 0, 0)
+    }
+}

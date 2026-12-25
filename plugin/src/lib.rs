@@ -6,6 +6,8 @@ mod live_game;
 #[cfg(windows)]
 mod now_playing;
 #[cfg(windows)]
+mod pictures;
+#[cfg(windows)]
 mod plugin;
 #[cfg(windows)]
 mod podcast_calls;

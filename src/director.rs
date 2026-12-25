@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Decides which station to be connected to and how loud it is.
+//! Decides which station to have on and how loud it is.
 
 use crate::scene::{Audible, Sound};
 use std::time::{Duration, Instant};
 
-/// Passing a station on the way to another must not open a connection, unless it has one already.
+/// Passing a station on the way to another must not start it, unless it plays already.
 const SETTLE: Duration = Duration::from_millis(300);
-/// Web Broadcast stops the music when nobody listens, so a silent station is soon let go.
+/// Music that nobody hears should not play on, so a silent station is soon let go.
 const LINGER: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -24,13 +24,13 @@ pub struct Director {
 }
 
 impl Director {
-    /// The station to be connected to, and what to play of it. `is_ready` says whether a station
-    /// has a connection.
+    /// The station to have on, and how it is heard. `is_ready` says whether the
+    /// station heard plays already.
     pub fn step(
         &mut self,
         now: Instant,
         heard: Option<Audible>,
-        is_ready: impl Fn(usize) -> bool,
+        is_ready: bool,
     ) -> (Option<usize>, Target) {
         let Some(heard) = heard else {
             self.candidate = None;
@@ -41,7 +41,7 @@ impl Director {
             return (self.connected, Target::default());
         };
         self.silent_since = None;
-        let known = self.connected == Some(heard.station) || is_ready(heard.station);
+        let known = self.connected == Some(heard.station) || is_ready;
         if !known && !self.settled_on(heard.station, now) {
             return (self.connected, Target::default());
         }

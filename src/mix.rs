@@ -3,11 +3,11 @@
 //!
 //! The levels and the muffling are matched to recordings of the game's own stations.
 
-use crate::buffer::AudioBuffer;
-use crate::decode::Frame;
+use crate::buffer::{AudioBuffer, Frame};
 use crate::director::Target;
 use crate::scene::Sound;
 use std::f32::consts::TAU;
+use std::time::Instant;
 
 const CABIN_LEVEL: f32 = 0.36;
 const PARKED_LEVEL: f32 = 0.4;
@@ -48,14 +48,16 @@ impl Mixer {
         }
     }
 
-    /// Fills `out`. A silent target still uses up the station's audio, so it stays live.
-    pub fn render(&mut self, audio: Option<&mut AudioBuffer>, target: Target, out: &mut [Frame]) {
-        match audio {
-            Some(audio) => {
-                out.fill_with(|| self.resampler.next(audio, self.seconds_per_frame));
-            }
-            None => out.fill([0.0; 2]),
-        }
+    /// Fills `out`, which is heard from `now` on. A silent target still uses up the audio.
+    pub fn render(
+        &mut self,
+        now: Instant,
+        audio: &mut AudioBuffer,
+        target: Target,
+        out: &mut [Frame],
+    ) {
+        let step = audio.follow(now) * self.seconds_per_frame;
+        out.fill_with(|| self.resampler.next(audio, step));
         let loudness = self.follow_loudness(out);
         let (level, cutoff) = match target.sound {
             Sound::Clear => (CABIN_LEVEL, PARKED_CUTOFF_HZ),
