@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::System::LibraryLoader::{
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-    GetModuleFileNameW, GetModuleHandleExW,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleFileNameW,
+    GetModuleHandleExW,
 };
 
 const STATION_LIST: &str = "larp-ma-radio.txt";
@@ -116,13 +116,15 @@ fn read_station_list() -> Result<Vec<StationConfig>, String> {
     Ok(list.stations)
 }
 
+/// Where this module is. It also stays loaded from here on, because its threads would crash the game
+/// if ViceHook's reload key unloaded it.
 fn module_path() -> Option<PathBuf> {
     let mut module = std::ptr::null_mut();
     let mut path = [0; 1024];
     // SAFETY: the address is inside this module, and the buffer's length is passed with it.
     let length = unsafe {
         GetModuleHandleExW(
-            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
             STATION_LIST.as_ptr().cast(),
             &mut module,
         );
