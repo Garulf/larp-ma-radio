@@ -238,6 +238,15 @@ impl Game for LiveGame {
         ok != 0 && done == bytes.len()
     }
 
+    fn allocate(&mut self, size: usize) -> Option<u64> {
+        // SAFETY: `attach` checked the code, which takes a size and gives none or that much memory.
+        let memory = unsafe {
+            let allocate: Allocate = std::mem::transmute(self.base + STATION_ALLOCATE);
+            allocate(size)
+        };
+        (!memory.is_null()).then_some(memory as u64)
+    }
+
     fn manager(&self) -> Option<u64> {
         read_pointer(self.base + MANAGER_POINTER)
     }
@@ -247,21 +256,17 @@ impl Game for LiveGame {
     }
 
     fn build_station(&mut self, descriptor: [u8; 80]) -> Option<u64> {
+        let station = self.allocate(STATION_SIZE)?;
         let descriptor: &'static [u8; 80] = Box::leak(Box::new(descriptor));
-        // SAFETY: `attach` checked the code of all three functions. The game keeps the descriptor's
-        // address, so it lives until the process ends.
+        // SAFETY: `attach` checked the code of both functions, and `station` is as large as the game
+        // makes one. The game keeps the descriptor's address, so it lives until the process ends.
         unsafe {
-            let allocate: Allocate = std::mem::transmute(self.base + STATION_ALLOCATE);
             let construct: Construct = std::mem::transmute(self.base + STATION_CONSTRUCT);
             let initialize: Initialize = std::mem::transmute(self.base + STATION_INITIALIZE);
-            let station = allocate(STATION_SIZE);
-            if station.is_null() {
-                return None;
-            }
-            construct(station, descriptor);
-            initialize(station);
-            Some(station as u64)
+            construct(station as *mut c_void, descriptor);
+            initialize(station as *mut c_void);
         }
+        Some(station)
     }
 }
 

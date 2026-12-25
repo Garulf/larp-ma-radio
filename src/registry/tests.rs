@@ -126,6 +126,10 @@ impl Game for FakeGame {
         true
     }
 
+    fn allocate(&mut self, _: usize) -> Option<u64> {
+        None
+    }
+
     fn manager(&self) -> Option<u64> {
         Some(MANAGER)
     }

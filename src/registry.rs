@@ -31,6 +31,8 @@ pub enum Refusal {
 pub trait Game {
     fn read(&self, address: u64, out: &mut [u8]) -> bool;
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
+    /// Memory of the game's own, so that the game may free it.
+    fn allocate(&mut self, size: usize) -> Option<u64>;
     fn manager(&self) -> Option<u64>;
     fn tuned_index(&mut self) -> Option<u32>;
     /// Allocates, constructs and initializes a station from a descriptor that is never freed.

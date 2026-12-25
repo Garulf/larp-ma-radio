@@ -3,3 +3,5 @@
 mod live_game;
 #[cfg(windows)]
 mod plugin;
+#[cfg(windows)]
+mod wheel_look;

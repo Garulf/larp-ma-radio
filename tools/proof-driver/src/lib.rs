@@ -2,16 +2,23 @@
 //! Runs the commands in the file that `LARP_PROOF_COMMANDS` names, one a line, and empties it:
 //! `car` puts the player in a new one, `seat` back in it at once, `keep` leaves its engine running,
 //! `leave` and `enter` walk, `away <metres>` stands behind it, `safe` makes the player unhurt by
-//! traffic and `where` logs the place and station.
+//! traffic, `where` logs the place and station, and `tiles` lists the wheel's names and pictures.
 #![cfg(windows)]
 
 use vicehook::natives::{AUDIO, ENTITY, PATHFIND, PED, PLAYER, TASK, VEHICLE};
-use vicehook::{Entity, Vector3, spawn_vehicle, wait};
+use vicehook::{Entity, Vector3, spawn_vehicle, sys, wait};
 
 const DRIVER_SEAT: i32 = -1;
 const WALK_IN: i32 = 1;
 const TASK_LIMIT_MS: i32 = 20_000;
 const RUN_SPEED: f32 = 2.0;
+
+const RADIO_MANAGER_POINTER: u64 = 0xab5_cdf8;
+const TILE_LIST: u64 = 0x08;
+const TILE_COUNT: u64 = 0x10;
+const STATIONS: u64 = 0x40;
+const UNLOCKED: u64 = 0x964;
+const STATION_DESCRIPTOR: u64 = 0x360;
 
 vicehook::plugin!(run);
 
@@ -59,6 +66,7 @@ fn run() {
                     let station = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
                     log(&format!("at {x:.0} {y:.0} {z:.0}, seated {seated}, station {station}"));
                 }
+                "tiles" => log_tiles().unwrap_or_else(|| log("the tile list is unreadable")),
                 away if away.starts_with("away ") => {
                     let metres: f32 = away[5..].trim().parse().unwrap_or(5.0);
                     let behind = Vector3::new(0.0, -metres, 0.5);
@@ -71,6 +79,57 @@ fn run() {
         }
         wait(200);
     }
+}
+
+fn read<const N: usize>(address: u64) -> Option<[u8; N]> {
+    let mut bytes = [0; N];
+    // SAFETY: ViceHook checks the source range, and `bytes` holds N bytes.
+    let ok = unsafe { sys::memRead(address as *const _, bytes.as_mut_ptr().cast(), N) };
+    (ok != 0).then_some(bytes)
+}
+
+fn log_tiles() -> Option<()> {
+    // SAFETY: a plain query of ViceHook.
+    let base = unsafe { sys::getGameBase() } as u64;
+    let manager = u64::from_le_bytes(read(base + RADIO_MANAGER_POINTER)?);
+    let list = u64::from_le_bytes(read(manager + TILE_LIST)?);
+    let [count, room]: [u16; 2] = read::<4>(manager + TILE_COUNT)?
+        .as_chunks::<2>()
+        .0
+        .try_into()
+        .map(|pair: [[u8; 2]; 2]| pair.map(u16::from_le_bytes))
+        .ok()?;
+    let unlocked = u32::from_le_bytes(read(manager + UNLOCKED)?);
+    let shown: Vec<u32> = (0..u64::from(unlocked.min(256)))
+        .filter_map(|slot| {
+            let station = u64::from_le_bytes(read(manager + STATIONS + slot * 8)?);
+            let descriptor = u64::from_le_bytes(read(station + STATION_DESCRIPTOR)?);
+            Some(u32::from_le_bytes(read(descriptor + 8)?))
+        })
+        .collect();
+    log(&format!("tiles: {count} of {room} at {list:#x}, {unlocked} unlocked"));
+    for tile in 0..u64::from(count) {
+        let entry: [u8; 24] = read(list + tile * 24)?;
+        let word = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap_or_default());
+        let picture = u64::from(word(12)) << 32 | u64::from(word(8));
+        let place = shown.iter().position(|key| *key == word(0));
+        log(&format!(
+            "tile {tile}: {:08x} label {:08x} {picture:016x} {:08x} wheel {place:?} {:?}",
+            word(0),
+            word(4),
+            word(16),
+            label(word(4)),
+        ));
+    }
+    log(&format!("on the wheel: {shown:08x?}"));
+    Some(())
+}
+
+fn label(key: u32) -> String {
+    let mut text = [0u8; 128];
+    // SAFETY: the buffer's length is passed with it.
+    let length = unsafe { sys::textLabelGet(key, text.as_mut_ptr().cast(), text.len() as i32) };
+    String::from_utf8_lossy(&text[..(length.max(0) as usize).min(text.len())]).into_owned()
 }
 
 fn spawn_on_road(player: Entity) -> Option<Entity> {
