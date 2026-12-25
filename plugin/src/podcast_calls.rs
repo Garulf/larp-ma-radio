@@ -33,16 +33,21 @@ static TRACK: Original = Original::new();
 static LENGTH: Original = Original::new();
 static POSITION: Original = Original::new();
 static JUMP: Original = Original::new();
+static SKIP: Original = Original::new();
+
+/// What the functions that change the position answer.
+const DONE: u32 = 1;
 
 /// Lets the scripts play the tape's episodes, if the game's code is as expected.
 pub fn attach(module: HMODULE, tape: Arc<Tape>) -> bool {
-    let hooks: [(&'static Original, Function, Native); 6] = [
+    let hooks: [(&'static Original, Function, Native); 7] = [
         (&PLAY, PLAY_EPISODE, play_episode),
         (&MISSING, IS_MISSING, is_missing),
         (&TRACK, CURRENT_TRACK, current_track),
         (&LENGTH, TRACK_LENGTH, track_length),
         (&POSITION, TRACK_POSITION, track_position),
         (&JUMP, GO_TO, go_to),
+        (&SKIP, SKIP_BY, skip_by),
     ];
     // SAFETY: scripts call all of these with a pointer to a `Call`.
     let hooked = hooks.into_iter().all(|(original, game, ours)| unsafe {
@@ -139,12 +144,21 @@ unsafe extern "system" fn track_position(call: &Call) {
 }
 
 unsafe extern "system" fn go_to(call: &Call) {
-    const DONE: u32 = 1;
     match (call.about_ours(), call.arguments()) {
         (Some(tape), Some([_, seconds])) => {
             tape.go_to(f32::from_bits(seconds as u32), Instant::now());
             call.answer(DONE);
         }
         _ => call.hand_on(&JUMP),
+    }
+}
+
+unsafe extern "system" fn skip_by(call: &Call) {
+    match (call.about_ours(), call.arguments()) {
+        (Some(tape), Some([_, seconds])) => {
+            tape.skip(f32::from_bits(seconds as u32));
+            call.answer(DONE);
+        }
+        _ => call.hand_on(&SKIP),
     }
 }

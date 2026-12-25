@@ -86,9 +86,27 @@ fn a_jump_is_a_new_turn_within_the_episode() {
     assert!(!tape.is_current(before.turn));
     assert_eq!((tape.position(), tape.order().unwrap().from), (45.0, Some(45.0)));
     tape.go_to(7000.0, now + LATER);
-    assert_eq!(tape.position(), 600.0);
+    assert_eq!(tape.position(), 597.0);
     tape.go_to(-3.0, now + LATER);
     assert_eq!(tape.position(), 0.0);
+}
+
+#[test]
+fn skips_add_up_from_where_the_sound_is() {
+    let tape = tape();
+    tape.play(BEGUN, Instant::now());
+    play_on(&tape, 90.0, 2);
+    let before = tape.order().unwrap();
+    tape.skip(10.0);
+    tape.skip(10.0);
+    assert!(!tape.is_current(before.turn));
+    let position = tape.position();
+    assert!((position - 112.0).abs() < 0.01, "{position}");
+    assert_eq!(tape.order().unwrap().from, Some(position));
+    tape.skip(-500.0);
+    assert_eq!(tape.position(), 0.0);
+    tape.skip(9000.0);
+    assert_eq!(tape.position(), 597.0);
 }
 
 #[test]

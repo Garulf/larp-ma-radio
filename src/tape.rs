@@ -14,6 +14,8 @@ const GAME_RESUMES_WITHIN: Duration = Duration::from_secs(1);
 const NEARLY_OVER: f32 = 10.0;
 /// The next episode starts this long before the end, as the length is not exact.
 const OVER: f32 = 1.0;
+/// A jump leaves this much, so that the episode still ends by itself.
+const LEFT_BY_JUMPS: f32 = 3.0;
 
 pub struct Tape {
     shows: Vec<Show>,
@@ -98,9 +100,15 @@ impl Tape {
         if by_the_game && known {
             return;
         }
-        state.turn += 1;
-        state.playing = None;
-        state.left_off.insert(episode.track_list, within(episode, seconds));
+        jump(&mut state, episode, seconds);
+    }
+
+    /// Goes on or back within the episode that is on.
+    pub fn skip(&self, seconds: f32) {
+        let mut state = self.state();
+        let Some(episode) = state.on.and_then(|on| self.episode(on)) else { return };
+        let to = position(&state, episode) + seconds;
+        jump(&mut state, episode, to);
     }
 
     /// The length of the episode that is on, in seconds.
@@ -181,6 +189,13 @@ fn start(state: &mut State, episode: &Episode, now: Instant) {
     if let Some(from) = state.left_off.get_mut(&episode.track_list).filter(|from| over(**from)) {
         *from = 0.0;
     }
+}
+
+fn jump(state: &mut State, episode: &Episode, to: f32) {
+    let last = if episode.length > 0.0 { episode.length - LEFT_BY_JUMPS } else { f32::MAX };
+    state.turn += 1;
+    state.playing = None;
+    state.left_off.insert(episode.track_list, to.min(last).max(0.0));
 }
 
 fn position(state: &State, episode: &Episode) -> f32 {

@@ -53,6 +53,7 @@ pub const TRACK_LENGTH: Function = function(0x4bf_3cc0, 0x5657_4883_ec28_8379_10
 pub const TRACK_POSITION: Function =
     function(0x4bf_3df0, 0x5657_4883_ec28_8379_1000_4889_ce78_3a48);
 pub const GO_TO: Function = function(0x4bf_97b0, 0x5657_4883_ec28_8379_1000_4889_ce78_3648);
+pub const SKIP_BY: Function = function(0x4bf_9850, 0x5657_4883_ec28_8379_1000_4889_ce78_3648);
 const STATION_APPEND: u64 = 0x198_43c9;
 const UNLOCKED_QUERY: u64 = 0x4c0_8390;
 const STATION_LOOKUP: u64 = 0x533_5960;
