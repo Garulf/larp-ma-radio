@@ -2,13 +2,13 @@
 //! The running game, seen from a ViceHook script.
 
 use crate::radios::{NearbyRadios, radio_of};
-use larp_ma_radio::approach::{Browsing, nearby};
+use larp_ma_radio::approach::{Browsing, GamePace, nearby};
 use larp_ma_radio::registry::Game;
 use larp_ma_radio::scene::{CarRadio, Portable, Scene};
 use larp_ma_radio::signatures::*;
 use std::ffi::c_void;
 use std::time::Instant;
-use vicehook::natives::{AUDIO, ENTITY, PED, PLAYER};
+use vicehook::natives::{AUDIO, ENTITY, MISC, PED, PLAYER};
 use vicehook::{Arg, Entity, sys};
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -45,6 +45,7 @@ pub struct LiveGame {
     last_car: Option<Entity>,
     around: NearbyRadios,
     browsing: Browsing,
+    pace: GamePace,
     /// Everything that is on one of our stations now, with that station.
     on_air: Vec<(Entity, usize)>,
 }
@@ -63,6 +64,7 @@ impl LiveGame {
                 last_car: None,
                 around: NearbyRadios::default(),
                 browsing: Browsing::default(),
+                pace: GamePace::default(),
                 on_air: Vec::new(),
             }),
         }
@@ -130,7 +132,9 @@ impl LiveGame {
         let camera = self.camera();
         let (selected, tuned) = self.tuned_station();
         let selected = selected as usize;
-        let browsing = self.browsing.step(Instant::now(), selected);
+        let now = Instant::now();
+        let wheel_open = self.pace.is_slowed(now, MISC::GET_GAME_TIMER());
+        let browsing = self.browsing.step(now, selected, wheel_open);
         let ring = self.unlocked_count() as usize;
         Some(Scene {
             seated,

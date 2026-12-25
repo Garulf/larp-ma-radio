@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 const REACH: usize = 2;
 /// How long after a step on the wheel the next one is still expected.
 const BROWSING: Duration = Duration::from_secs(15);
+/// Long enough to tell slowed time from a slow frame.
+const PACE_WINDOW: Duration = Duration::from_millis(150);
 
 /// The stations within reach, nearest first. A selected station is one of them, since the radio
 /// itself only follows the selection a moment later.
@@ -36,12 +38,32 @@ pub struct Browsing {
 }
 
 impl Browsing {
-    pub fn step(&mut self, now: Instant, selected: usize) -> bool {
+    pub fn step(&mut self, now: Instant, selected: usize, wheel_open: bool) -> bool {
         let before = self.selected.replace(selected);
-        if before.is_some_and(|before| before != selected) {
+        if before.is_some_and(|before| before != selected) || wheel_open {
             self.moved = Some(now);
         }
         self.moved.is_some_and(|moved| now.duration_since(moved) < BROWSING)
+    }
+}
+
+/// The game slows down to a tenth while a wheel is open, which tells that one is.
+#[derive(Default)]
+pub struct GamePace {
+    since: Option<(Instant, i32)>,
+    slowed: bool,
+}
+
+impl GamePace {
+    pub fn is_slowed(&mut self, now: Instant, game_ms: i32) -> bool {
+        let (start, start_ms) = *self.since.get_or_insert((now, game_ms));
+        let elapsed = now.duration_since(start);
+        if elapsed >= PACE_WINDOW {
+            let passed = u128::try_from(game_ms.wrapping_sub(start_ms)).unwrap_or(0);
+            self.slowed = passed > 0 && passed * 4 < elapsed.as_millis();
+            self.since = Some((now, game_ms));
+        }
+        self.slowed
     }
 }
 
