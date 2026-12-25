@@ -86,7 +86,9 @@ fn main() {
             };
             let mut out = [[0.0; 2]; BLOCK];
             mixer.render(heard, &mut reception.audio(), target, &mut out);
+            let is_on = song.as_ref().is_some_and(|(_, song)| song.title != "Tuning in");
             if station.is_some()
+                && is_on
                 && start.elapsed() > Duration::from_millis(500)
                 && out.iter().any(|frame| frame[0].abs() > AUDIBLE)
             {
