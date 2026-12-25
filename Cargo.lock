@@ -11,6 +11,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "proof-driver"
+version = "0.1.0"
+dependencies = [
+ "vicehook",
+]
+
+[[package]]
 name = "vicehook"
 version = "0.32.0"
 source = "git+https://github.com/0x000NULL/vicehook?tag=v0.32.0#4ebd0680976cc076bb50a4d599b078edc78f1e0b"

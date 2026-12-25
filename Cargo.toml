@@ -1,3 +1,6 @@
+[workspace]
+members = ["tools/proof-driver"]
+
 [package]
 name = "larp-ma-radio"
 version = "0.1.0"

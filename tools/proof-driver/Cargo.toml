@@ -1,0 +1,14 @@
+[package]
+name = "proof-driver"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Test aid: puts the player in a car on command, for in-game checks of larp-ma-radio"
+publish = false
+
+[lib]
+name = "proof_driver"
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+vicehook = { git = "https://github.com/0x000NULL/vicehook", tag = "v0.32.0" }
