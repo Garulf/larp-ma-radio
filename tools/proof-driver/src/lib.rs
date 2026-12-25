@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runs the commands in the file that `LARP_PROOF_COMMANDS` names, one a line, and empties it:
-//! `car`, `leave`, `enter`, `where`.
+//! `car`, `leave`, `enter`, `where`, and `away <metres>` to stand that far behind the car.
 #![cfg(windows)]
 
 use vicehook::natives::{ENTITY, PATHFIND, PED, PLAYER, TASK, VEHICLE};
@@ -52,6 +52,13 @@ fn run() {
                     let (x, y, z) = (at.x, at.y, at.z);
                     let seated = PED::IS_PED_SITTING_IN_ANY_VEHICLE(player);
                     log(&format!("at {x:.0} {y:.0} {z:.0}, seated {seated}"));
+                }
+                away if away.starts_with("away ") => {
+                    let metres: f32 = away[5..].trim().parse().unwrap_or(5.0);
+                    let behind = Vector3::new(0.0, -metres, 0.5);
+                    let place = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(car, behind);
+                    ENTITY::SET_ENTITY_COORDS(player, place, false, false, false, false, 0.0);
+                    log(&format!("{metres} m behind the car"));
                 }
                 other => log(&format!("unknown command {other}")),
             }
