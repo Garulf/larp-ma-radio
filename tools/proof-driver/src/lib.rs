@@ -14,6 +14,7 @@
 //! `alloc` makes room for new data, `poke <address> <hex groups of 8>` writes it and
 //! `label <hash> <text>` gives a label its text. `watch <address> <w or rw>` notes which code
 //! touches it in the next seconds and `calls <place>` lists the calls to a function.
+//! `natives` writes down what the interpreted scripts ask of the game in the next seconds.
 //! `append <address>` adds an entry to the page of podcasts each time it is shown.
 //! `around <what> <methods>` looks for something in the script's memory before and after them.
 #![cfg(windows)]
@@ -36,6 +37,7 @@ const STATION_DESCRIPTOR: u64 = 0x360;
 
 mod calls;
 mod memory;
+mod natives;
 mod radios;
 mod shows;
 mod texts;
@@ -90,6 +92,7 @@ fn run() {
                 "tiles" => log_tiles().unwrap_or_else(|| log("the tile list is unreadable")),
                 "stations" => log_stations().unwrap_or_else(|| log("the stations are unreadable")),
                 "pace" => log_pace(),
+                "natives" => natives::list(),
                 "texts" => texts::note(),
                 // SAFETY: a plain request to ViceHook, which reloads once the scripts have paused.
                 "reload" => unsafe { sys::requestPluginReload() },
