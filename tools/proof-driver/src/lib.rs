@@ -13,7 +13,8 @@
 //! seconds and by which code, and `reload` loads the plugins again.
 //! `alloc` makes room for new data, `poke <address> <hex groups of 8>` writes it and
 //! `label <hash> <text>` gives a label its text. `watch <address> <w or rw>` notes which code
-//! touches it in the next seconds.
+//! touches it in the next seconds and `calls <place>` lists the calls to a function.
+//! `around <what> <methods>` looks for something in the script's memory before and after them.
 #![cfg(windows)]
 
 use vicehook::natives::{AUDIO, ENTITY, MISC, PATHFIND, PED, PLAYER, TASK, VEHICLE};
@@ -32,6 +33,7 @@ const STATION_TOTAL: u64 = 0x840;
 const UNLOCKED: u64 = 0x964;
 const STATION_DESCRIPTOR: u64 = 0x360;
 
+mod calls;
 mod memory;
 mod radios;
 mod texts;
@@ -90,6 +92,8 @@ fn run() {
                 // SAFETY: a plain request to ViceHook, which reloads once the scripts have paused.
                 "reload" => unsafe { sys::requestPluginReload() },
                 watch if watch.starts_with("watch ") => watch::watch(watch[6..].trim()),
+                calls if calls.starts_with("calls ") => calls::list(calls[6..].trim()),
+                around if around.starts_with("around ") => calls::seek_around(around[7..].trim()),
                 "alloc" => log(&format!("allocated {:#x}", memory::allocate())),
                 poke if poke.starts_with("poke ") => {
                     let done = memory::poke(poke[5..].trim()).is_some();
