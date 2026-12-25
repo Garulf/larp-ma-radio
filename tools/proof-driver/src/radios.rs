@@ -215,7 +215,7 @@ unsafe extern "system" {
     fn GetModuleHandleExW(flags: u32, address: *const u16, module: *mut *mut c_void) -> i32;
 }
 
-fn own_module() -> *mut c_void {
+pub fn own_module() -> *mut c_void {
     const FROM_ADDRESS_AND_KEEP: u32 = 0x4 | 0x1;
     let mut module = std::ptr::null_mut();
     // SAFETY: the address is inside this module.
