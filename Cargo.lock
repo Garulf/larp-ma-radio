@@ -606,7 +606,9 @@ dependencies = [
 name = "proof-driver"
 version = "0.1.0"
 dependencies = [
+ "memchr",
  "vicehook",
+ "windows-sys",
 ]
 
 [[package]]

@@ -6,9 +6,12 @@
 //! `radios <metres>` lists everything near that has a radio, `spawn <model>` puts an object before
 //! the player, `request <key>` and `own <key>` ask for a station on the nearest radio and on the
 //! player's own, `off <metres>` stands so far from the last `spawn`, and `listen` and `asked` show whose radio the game's scripts look at.
+//! `stations` lists the station table, `controls` the buttons the game sees as pressed,
+//! `peek <address> <bytes>` shows memory, where an address may start with `manager+`, and
+//! `find <"text" or hex digits>` searches it.
 #![cfg(windows)]
 
-use vicehook::natives::{AUDIO, ENTITY, PATHFIND, PED, PLAYER, TASK, VEHICLE};
+use vicehook::natives::{AUDIO, ENTITY, MISC, PAD, PATHFIND, PED, PLAYER, TASK, VEHICLE};
 use vicehook::{Entity, Vector3, spawn_vehicle, sys, wait};
 
 const DRIVER_SEAT: i32 = -1;
@@ -20,9 +23,11 @@ const RADIO_MANAGER_POINTER: u64 = 0xab5_cdf8;
 const TILE_LIST: u64 = 0x08;
 const TILE_COUNT: u64 = 0x10;
 const STATIONS: u64 = 0x40;
+const STATION_TOTAL: u64 = 0x840;
 const UNLOCKED: u64 = 0x964;
 const STATION_DESCRIPTOR: u64 = 0x360;
 
+mod memory;
 mod radios;
 
 vicehook::plugin!(run);
@@ -72,6 +77,12 @@ fn run() {
                     log(&format!("at {x:.0} {y:.0} {z:.0}, seated {seated}, station {station}"));
                 }
                 "tiles" => log_tiles().unwrap_or_else(|| log("the tile list is unreadable")),
+                "stations" => log_stations().unwrap_or_else(|| log("the stations are unreadable")),
+                "controls" => log_controls(),
+                find if find.starts_with("find ") => memory::find(find[5..].trim()),
+                peek if peek.starts_with("peek ") => {
+                    peek_at(peek[5..].trim()).unwrap_or_else(|| log("unreadable"));
+                }
                 "listen" => radios::listen(),
                 "asked" => radios::log_asked(),
                 near if near.starts_with("radios ") => {
@@ -105,6 +116,95 @@ fn read<const N: usize>(address: u64) -> Option<[u8; N]> {
     // SAFETY: ViceHook checks the source range, and `bytes` holds N bytes.
     let ok = unsafe { sys::memRead(address as *const _, bytes.as_mut_ptr().cast(), N) };
     (ok != 0).then_some(bytes)
+}
+
+/// Controls go by the hash of their name. Time may also run slower while a wheel is open.
+fn log_controls() {
+    const PLACES: [&str; 6] = ["", "VEH_", "FRONTEND_", "SELECT_", "OPEN_", "CELLPHONE_"];
+    const NAMES: [&str; 22] = [
+        "RADIO_WHEEL",
+        "RADIO",
+        "RADIO_MENU",
+        "AUDIO_WHEEL",
+        "MEDIA_WHEEL",
+        "WHEEL_MENU",
+        "WHEEL",
+        "LEFT",
+        "DPAD_LEFT",
+        "DPADLEFT",
+        "RIGHT",
+        "UP",
+        "DOWN",
+        "ACCEPT",
+        "NEXT_RADIO",
+        "NEXT_RADIO_TRACK",
+        "PREV_RADIO",
+        "ACCELERATE",
+        "BRAKE",
+        "HORN",
+        "HEADLIGHT",
+        "EXIT",
+    ];
+    let names = PLACES.iter().flat_map(|place| NAMES.map(|name| format!("INPUT_{place}{name}")));
+    let pressed = names.filter(|name| {
+        let id = joaat(name);
+        (0..3).any(|pad| PAD::IS_CONTROL_PRESSED(pad, id))
+    });
+    log(&format!("pressed: {:?}", pressed.collect::<Vec<_>>()));
+    let (timer, clock) = (MISC::GET_GAME_TIMER(), std::time::Instant::now());
+    wait(500);
+    let passed = MISC::GET_GAME_TIMER() - timer;
+    log(&format!("game time {passed} ms in {} ms", clock.elapsed().as_millis()));
+}
+
+fn joaat(name: &str) -> u32 {
+    let mixed = name.bytes().fold(0u32, |hash, byte| {
+        let hash = hash.wrapping_add(byte.to_ascii_lowercase().into());
+        let hash = hash.wrapping_add(hash << 10);
+        hash ^ (hash >> 6)
+    });
+    let mixed = mixed.wrapping_add(mixed << 3);
+    let mixed = mixed ^ (mixed >> 11);
+    mixed.wrapping_add(mixed << 15)
+}
+
+fn manager() -> Option<u64> {
+    // SAFETY: a plain query of ViceHook.
+    let base = unsafe { sys::getGameBase() } as u64;
+    Some(u64::from_le_bytes(read(base + RADIO_MANAGER_POINTER)?)).filter(|manager| *manager != 0)
+}
+
+fn log_stations() -> Option<()> {
+    let manager = manager()?;
+    let total = u32::from_le_bytes(read(manager + STATION_TOTAL)?);
+    let unlocked = u32::from_le_bytes(read(manager + UNLOCKED)?);
+    log(&format!("manager {manager:#x}: {total} stations, {unlocked} unlocked"));
+    for index in 0..u64::from(total) {
+        let station = u64::from_le_bytes(read(manager + STATIONS + 8 * index)?);
+        let descriptor = u64::from_le_bytes(read(station + STATION_DESCRIPTOR)?);
+        let bytes: [u8; 80] = read(descriptor)?;
+        log(&format!("station {index} {station:#x} descriptor {descriptor:#x}: {}", hex(&bytes)));
+    }
+    Some(())
+}
+
+fn peek_at(request: &str) -> Option<()> {
+    let (place, length) = request.split_once(' ')?;
+    let number = |text: &str| u64::from_str_radix(text.trim_start_matches("0x"), 16).ok();
+    let address = match place.strip_prefix("manager+") {
+        Some(offset) => manager()? + number(offset)?,
+        None => number(place)?,
+    };
+    for at in (0..number(length.trim())?).step_by(32) {
+        log(&format!("{:#x}: {}", address + at, hex(&read::<32>(address + at)?)));
+    }
+    Some(())
+}
+
+/// The bytes in groups of four, each group as the number the game would read there.
+fn hex(bytes: &[u8]) -> String {
+    let words = bytes.as_chunks().0.iter().map(|word| format!("{:08x}", u32::from_le_bytes(*word)));
+    words.collect::<Vec<_>>().join(" ")
 }
 
 fn log_tiles() -> Option<()> {
