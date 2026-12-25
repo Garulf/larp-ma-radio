@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The station list the player writes: one `Name = http://address` per line. `@server` is the
-//! address of Music Assistant and `@playlists` that of a Web Broadcast station for playlists; there may be several.
+//! address of Music Assistant, `@playlists` that of a Web Broadcast station for playlists, of which
+//! there may be several, and `@podcasts` that of one for podcasts.
 
 use crate::http::StreamUrl;
 
@@ -19,6 +20,7 @@ pub struct StationList {
     pub server: Option<StreamUrl>,
     /// With several, playlists next to each other can be ready at once.
     pub playlists: Vec<StreamUrl>,
+    pub podcasts: Option<StreamUrl>,
     pub problems: Vec<String>,
 }
 
@@ -47,7 +49,8 @@ impl StationList {
         match name.trim().to_ascii_lowercase().as_str() {
             "server" => self.server = Some(address?),
             "playlists" => self.playlists.push(address?),
-            _ => return Err("the settings are @server and @playlists"),
+            "podcasts" => self.podcasts = Some(address?),
+            _ => return Err("the settings are @server, @playlists and @podcasts"),
         }
         Ok(())
     }

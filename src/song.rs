@@ -50,7 +50,7 @@ impl SongLabels {
 }
 
 /// Text the wheel can show: `~` starts a code in the game's texts, so it can not stay.
-fn line(text: &str) -> String {
+pub fn line(text: &str) -> String {
     let clean: String = text.chars().filter(|c| *c != '~' && !c.is_control()).collect();
     let clean = clean.trim();
     if clean.chars().count() <= LONGEST_LINE {

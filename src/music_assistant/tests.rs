@@ -205,3 +205,96 @@ fn a_token_file_may_end_in_a_line_break_but_must_hold_one_token() {
     assert!(new(" \n").is_err());
     assert!(new("abc\r\nX-Other: 1").is_err());
 }
+
+fn podcast_library(command: &str, args: &Value) -> Result<Value, u16> {
+    let podcast = |id: u32, name: &str| {
+        json!({
+            "item_id": id.to_string(),
+            "provider": "library",
+            "name": name,
+            "uri": format!("library://podcast/{id}"),
+            "metadata": {"images": [{"type": "thumb", "proxy_id": format!("cover{id}")}]},
+        })
+    };
+    let episode = |name: &str, resume: u32, played: bool| {
+        json!({
+            "name": name,
+            "uri": format!("pod://{}/{name}", args["item_id"].as_str().unwrap()),
+            "duration": 1800.5,
+            "resume_position_ms": resume,
+            "fully_played": played,
+        })
+    };
+    Ok(match (command, args["item_id"].as_str()) {
+        (PODCASTS, _) => json!([podcast(1, "Bytes"), podcast(2, "Empty"), podcast(3, "News")]),
+        (EPISODES, Some("1")) => {
+            json!([episode("Two", 1_031_000, false), episode("One", 900_000, true)])
+        }
+        (EPISODES, Some("3")) => json!([episode("Two", 0, false), {"name": "No address"}]),
+        _ => json!([]),
+    })
+}
+
+#[test]
+fn podcasts_come_with_their_latest_episodes_and_covers() {
+    let fake = FakeServer::new(podcast_library);
+    let shows = fake.server.podcasts().unwrap();
+    let names: Vec<_> = shows.iter().map(|show| show.name.as_str()).collect();
+    assert_eq!(names, ["Bytes", "News"]);
+    assert_eq!(shows[0].cover.as_deref(), Some(b"\"picture\"".as_slice()));
+    let episodes: Vec<_> = shows[0]
+        .episodes
+        .iter()
+        .map(|episode| (episode.title.as_str(), episode.length, episode.resume))
+        .collect();
+    assert_eq!(episodes, [("Two", 1800.5, 1031.0), ("One", 1800.5, 0.0)]);
+    assert_eq!(shows[1].episodes.len(), 1);
+    assert_eq!(fake.asked(PODCASTS), [json!({"favorite": true, "limit": MOST_SHOWS})]);
+}
+
+#[test]
+fn shows_and_episodes_keep_their_numbers_from_one_start_to_the_next() {
+    let shows = || FakeServer::new(podcast_library).server.podcasts().unwrap();
+    let shows = [shows(), shows()];
+    assert_eq!(shows[0], shows[1]);
+    let numbers: std::collections::HashSet<_> = shows[0]
+        .iter()
+        .flat_map(|show| show.episodes.iter().map(|episode| episode.track_list).chain([show.key]))
+        .collect();
+    assert_eq!(numbers.len(), 5);
+}
+
+fn with_an_episode_left_off(command: &str, args: &Value) -> Result<Value, u16> {
+    match command {
+        "music/item_by_uri" => Ok(json!({"resume_position_ms": 61_500, "fully_played": false})),
+        _ => broadcasting(command, args),
+    }
+}
+
+#[test]
+fn an_episode_goes_on_where_the_server_has_it_unless_told_otherwise() {
+    let fake = FakeServer::new(with_an_episode_left_off);
+    let jukebox = fake.jukebox();
+    assert_eq!(jukebox.put_on_episode("pod://1/a", None), Ok(61.5));
+    assert_eq!(jukebox.put_on_episode("pod://1/a", Some(90.0)), Ok(90.0));
+    assert_eq!(jukebox.put_on_episode("pod://1/b", Some(0.0)), Ok(0.0));
+    let started = fake.asked("player_queues/play_media");
+    let started: Vec<_> = started.iter().map(|args| &args["media"]).collect();
+    assert_eq!(started, ["pod://1/a", "pod://1/b"]);
+    let seek = |position: u32| json!({"queue_id": "pl2", "position": position});
+    assert_eq!(fake.asked("player_queues/seek"), [seek(61), seek(90), seek(1)]);
+}
+
+#[test]
+fn an_episode_is_started_again_after_a_failed_jump() {
+    let fake = FakeServer::new(|command, args| match command {
+        "player_queues/seek" => Err(500),
+        _ => with_an_episode_left_off(command, args),
+    });
+    let jukebox = fake.jukebox();
+    for _ in 0..2 {
+        let problem = jukebox.put_on_episode("pod://1/a", None).unwrap_err();
+        assert_eq!(problem, "Music Assistant: player_queues/seek: the server answered 500 Nope");
+    }
+    assert_eq!(fake.asked("player_queues/play_media").len(), 2);
+}

@@ -75,7 +75,7 @@ impl Listener {
         let mut last_problem = None;
         while !self.stopped() {
             let mut heard = false;
-            let problem = self.listen(&mut heard);
+            let result = self.listen(&mut heard);
             *self.song.lock().unwrap() = None;
             if heard {
                 retry = FIRST_RETRY;
@@ -84,6 +84,10 @@ impl Listener {
             if self.stopped() {
                 return;
             }
+            let Err(problem) = result else {
+                *self.buffer.lock().unwrap() = AudioBuffer::default();
+                continue;
+            };
             if last_problem.as_ref() != Some(&problem) {
                 self.say(&format!("{problem}; trying again"));
                 last_problem = Some(problem);
@@ -93,34 +97,36 @@ impl Listener {
         }
     }
 
-    /// Plays until told to stop or something goes wrong, and says what did.
-    fn listen(&self, heard: &mut bool) -> String {
-        let prepared = self.station.prepare(|| !self.stopped());
-        let stream = match prepared.and_then(|()| http::open(&self.station.url)) {
-            Ok(stream) => stream,
-            Err(problem) => return problem,
-        };
+    /// Plays until told to stop or to play something else, or until something goes wrong.
+    fn listen(&self, heard: &mut bool) -> Result<(), String> {
+        let prepared = self.station.prepare(|| !self.stopped())?;
+        let stream = http::open(&self.station.url)?;
         let mut audio = TitleReader::new(stream.body, stream.title_interval);
         let mut decoder = Mp3Stream::default();
         let mut bytes = [0; 4096];
-        while !self.stopped() {
-            match audio.read(&mut bytes) {
-                Ok(0) => return "the server closed the connection".to_owned(),
-                Ok(count) => decoder.feed(&bytes[..count], |rate, frames| {
-                    if !*heard {
-                        *heard = true;
-                        self.say("connected");
-                    }
-                    self.buffer.lock().unwrap().push(rate, frames);
-                }),
-                Err(error) => return error.to_string(),
+        let mut started = false;
+        while !self.stopped() && prepared.is_current() {
+            let count = audio.read(&mut bytes).map_err(|error| error.to_string())?;
+            if count == 0 {
+                return Err("the server closed the connection".to_owned());
             }
+            decoder.feed(&bytes[..count], |rate, frames| {
+                if !*heard {
+                    *heard = true;
+                    self.say("connected");
+                }
+                if !started {
+                    started = true;
+                    prepared.started(&self.buffer);
+                }
+                self.buffer.lock().unwrap().push(rate, frames);
+            });
             if let Some(title) = audio.take_title() {
                 self.say(&format!("now playing {title}"));
                 *self.song.lock().unwrap() = Song::from_stream(&title, &self.station.name);
             }
         }
-        String::new()
+        Ok(())
     }
 
     fn stopped(&self) -> bool {

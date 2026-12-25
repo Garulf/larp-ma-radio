@@ -47,3 +47,16 @@ fn a_new_sample_rate_starts_over() {
     assert_eq!(buffer.rate(), 2 * RATE);
     assert_eq!(buffer.next_frame(), None);
 }
+
+#[test]
+fn counts_the_sound_that_went_by() {
+    let mut buffer = AudioBuffer::default();
+    buffer.push(RATE, &frames(3000));
+    assert_eq!(buffer.passed_seconds(), 0.0);
+    (0..500).for_each(|_| drop(buffer.next_frame()));
+    assert_eq!(buffer.passed_seconds(), 0.5);
+    buffer.push(RATE, &frames(7500));
+    assert_eq!(buffer.passed_seconds(), 2.5);
+    buffer.push(RATE * 2, &frames(100));
+    assert_eq!(buffer.passed_seconds(), 10.5);
+}

@@ -290,3 +290,24 @@ fn failed_write_restores_the_table() {
         assert_eq!(game.regions[&MANAGER], before, "write {failing}");
     }
 }
+
+#[test]
+fn a_hidden_station_goes_behind_all_and_is_not_unlocked() {
+    let mut game = FakeGame::new(22);
+    let mut registry = Registry::hiding(Some(SECOND));
+    assert_eq!(registry.ensure(&mut game, &[FIRST]), Ok(Outcome::Added));
+    assert_eq!((game.u32(TOTAL), game.u32(UNLOCKED)), (143, 23));
+    assert_eq!((game.slots_with(FIRST), game.slots_with(SECOND)), (vec![22], vec![142]));
+    assert_eq!(registry.ensure(&mut game, &[FIRST]), Ok(Outcome::AlreadyPresent));
+    game.load_stock_table(22);
+    assert_eq!(registry.ensure(&mut game, &[FIRST]), Ok(Outcome::Added));
+}
+
+#[test]
+fn a_hidden_station_can_be_the_only_one() {
+    let mut game = FakeGame::new(22);
+    let mut registry = Registry::hiding(Some(SECOND));
+    assert_eq!(registry.ensure(&mut game, &[]), Ok(Outcome::Added));
+    assert_eq!((game.u32(TOTAL), game.u32(UNLOCKED)), (142, 22));
+    assert_eq!(registry.ensure(&mut game, &[]), Ok(Outcome::AlreadyPresent));
+}

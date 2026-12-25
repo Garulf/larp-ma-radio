@@ -57,6 +57,7 @@ const MAX_BUILT: usize = 64;
 pub struct Registry {
     stations: Vec<u64>,
     built: usize,
+    hidden: Option<NewStation>,
 }
 
 #[derive(PartialEq)]
@@ -73,6 +74,11 @@ struct Survey {
 }
 
 impl Registry {
+    /// One that also keeps a station which can be tuned to but is not on the wheel.
+    pub fn hiding(station: Option<NewStation>) -> Self {
+        Self { hidden: station, ..Self::default() }
+    }
+
     /// Puts the wanted stations after the unlocked ones unless they are already there. Call it with
     /// the game's radio lock held.
     pub fn ensure(
@@ -83,7 +89,7 @@ impl Registry {
         let Some(before) = snapshot(game)? else {
             return Ok(Outcome::NotReady);
         };
-        if self.is_present(&before) {
+        if !self.stations.is_empty() && self.is_present(&before) {
             return Ok(Outcome::AlreadyPresent);
         }
         if before.total as usize != STOCK_COUNT {
@@ -94,23 +100,26 @@ impl Registry {
             return Ok(Outcome::NotReady);
         }
         let survey = survey(game, &before)?;
-        let stations = self.build(game, &survey, wanted)?;
+        let hidden = self.hidden;
+        let all: Vec<NewStation> = wanted.iter().copied().chain(hidden).collect();
+        let stations = self.build(game, &survey, &all)?;
         if snapshot(game)?.as_ref() != Some(&before) {
             return Err(Refusal::UnexpectedStation("table changed while building"));
         }
-        publish(game, &before, &stations)?;
+        publish(game, &before, &stations, wanted.len())?;
         self.stations = stations;
         Ok(Outcome::Added)
     }
 
     fn is_present(&self, table: &Snapshot) -> bool {
-        let unlocked = &table.slots[..table.unlocked as usize];
-        !self.stations.is_empty()
-            && table.total as usize == STOCK_COUNT + self.stations.len()
-            && self
-                .stations
-                .iter()
-                .all(|ours| unlocked.iter().filter(|slot| *slot == ours).count() == 1)
+        let (unlocked, locked) = table.slots.split_at(table.unlocked as usize);
+        let (on_wheel, hidden) =
+            self.stations.split_at(self.stations.len() - usize::from(self.hidden.is_some()));
+        let once =
+            |ours: &u64, slots: &[u64]| slots.iter().filter(|slot| *slot == ours).count() == 1;
+        table.total as usize == STOCK_COUNT + self.stations.len()
+            && on_wheel.iter().all(|ours| once(ours, unlocked))
+            && hidden.iter().all(|ours| once(ours, locked))
     }
 
     fn build(
@@ -196,7 +205,13 @@ fn survey(game: &dyn Game, table: &Snapshot) -> Result<Survey, Refusal> {
     Ok(Survey { template, highest_order })
 }
 
-fn publish(game: &mut dyn Game, before: &Snapshot, stations: &[u64]) -> Result<(), Refusal> {
+/// Puts the first `on_wheel` stations behind the unlocked ones and the rest behind all.
+fn publish(
+    game: &mut dyn Game,
+    before: &Snapshot,
+    stations: &[u64],
+    on_wheel: usize,
+) -> Result<(), Refusal> {
     let added = stations.len() as u32;
     let table = before.manager + TABLE;
     let mut original = vec![0; (STOCK_COUNT + stations.len()) * 8];
@@ -205,14 +220,16 @@ fn publish(game: &mut dyn Game, before: &Snapshot, stations: &[u64]) -> Result<(
     }
     let mut slots = before.slots.clone();
     let at = before.unlocked as usize;
-    slots.splice(at..at, stations.iter().copied());
+    let (shown, hidden) = stations.split_at(on_wheel);
+    slots.splice(at..at, shown.iter().copied());
+    slots.extend(hidden);
     let published: Vec<u8> = slots.iter().flat_map(|slot| slot.to_le_bytes()).collect();
 
     let total = before.manager + TOTAL;
     let unlocked = before.manager + UNLOCKED;
     if game.write(table, &published)
         && game.write(total, &(before.total + added).to_le_bytes())
-        && game.write(unlocked, &(before.unlocked + added).to_le_bytes())
+        && game.write(unlocked, &(before.unlocked + on_wheel as u32).to_le_bytes())
     {
         return Ok(());
     }

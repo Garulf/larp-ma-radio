@@ -31,6 +31,15 @@ pub const SLOTS: [Slot; 4] = [
     Slot { picture: 0x66ca_4654_aa2a_f025, file_offset: 0x1485_a400, stored_size: 5983 },
 ];
 
+/// Pictures of the game's that podcasts take the place of: from posts nobody misses.
+pub const SHOW_SLOTS: [Slot; 5] = [
+    Slot { picture: 0xe560_1610_1691_009c, file_offset: 0x2cf4_5900, stored_size: 3187 },
+    Slot { picture: 0x0174_8f2b_0461_0174, file_offset: 0x005c_7200, stored_size: 3737 },
+    Slot { picture: 0x0635_941d_485b_f6a5, file_offset: 0x013c_2800, stored_size: 4904 },
+    Slot { picture: 0x5ea3_1f62_ef00_13a7, file_offset: 0x12d1_e000, stored_size: 15846 },
+    Slot { picture: 0xfa92_57c5_2424_f3b9, file_offset: 0x3164_d000, stored_size: 24231 },
+];
+
 const LARGEST_SIDE: u32 = 8192;
 const BLOCK_BYTES: usize = 8;
 const TILE_BYTES: usize = 0x1_0000;

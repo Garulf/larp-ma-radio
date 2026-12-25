@@ -7,9 +7,11 @@ use larp_ma_radio::director::Target;
 use larp_ma_radio::mix::Mixer;
 use larp_ma_radio::music_assistant::{Jukebox, Playlist, Server as MusicAssistant};
 use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
+use larp_ma_radio::podcasts::{Episode, Show};
 use larp_ma_radio::scene::{CarRadio, Scene};
 use larp_ma_radio::station::Station;
 use larp_ma_radio::station_stream::StationStream;
+use larp_ma_radio::tape::Tape;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -85,7 +87,11 @@ fn serve(mut connection: TcpStream, report: &Sender<String>) {
         }
         request.push(byte[0]);
     }
-    report.send(String::from_utf8(request).unwrap()).unwrap();
+    let request = String::from_utf8(request).unwrap();
+    if request.starts_with("POST") {
+        return answer(connection, &request, report);
+    }
+    report.send(request).unwrap();
     let head = format!(
         "HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nicy-metaint: {TITLE_INTERVAL}\r\n\r\n"
     );
@@ -111,6 +117,20 @@ fn serve(mut connection: TcpStream, report: &Sender<String>) {
             thread::sleep(Duration::from_millis(64));
         }
     }
+}
+
+/// Music Assistant's side: it has one Web Broadcast station and does what it is asked.
+fn answer(mut connection: TcpStream, head: &str, report: &Sender<String>) {
+    let length = head.split("Content-Length: ").nth(1).unwrap().lines().next().unwrap();
+    let mut question = vec![0; length.parse().unwrap()];
+    connection.read_exact(&mut question).unwrap();
+    let question = String::from_utf8(question).unwrap();
+    let players = r#"[{"player_id": "pl1", "provider": "web_broadcast",
+        "protocols": [{"protocol_id": "web_broadcast_podcasts"}]}]"#;
+    let answer = if question.contains("players/all") { players } else { "null" };
+    report.send(question).unwrap();
+    let _ = write!(connection, "HTTP/1.0 200 OK\r\n\r\n{answer}");
+    let _ = connection.shutdown(std::net::Shutdown::Both);
 }
 
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
@@ -366,4 +386,53 @@ fn playlists_that_share_a_station_do_not_push_each_other_off() {
     }
     started.sort();
     assert_eq!(started, ["one", "three"]);
+}
+
+#[test]
+fn an_episode_plays_from_its_place_and_jumps_when_told() {
+    const FIRST: u32 = 1;
+    const SECOND: u32 = 2;
+    let episode = |track_list, resume| Episode {
+        track_list,
+        title: format!("Episode {track_list}"),
+        uri: format!("pod://{track_list}"),
+        length: 600.0,
+        resume,
+    };
+    let episodes = vec![episode(FIRST, 0.0), episode(SECOND, 0.0)];
+    let show = Show { key: 9, name: "Show".to_owned(), cover: None, episodes };
+    let tape = Arc::new(Tape::new(vec![show]));
+    let server = Server::start();
+    let address = format!("http://{}", server.address).parse().unwrap();
+    let broadcast = format!("http://{}/web_broadcast/podcasts.mp3", server.address);
+    let api = MusicAssistant::new(address, "token").unwrap();
+    let jukebox = Jukebox::new(api, broadcast.parse().unwrap());
+    let mut car = Car::new(vec![Station::podcasts(jukebox, Arc::clone(&tape))]);
+    let asked = || -> Vec<String> {
+        let requests = server.requests.try_iter();
+        requests.filter(|asked| asked.contains("play_media") || asked.contains("seek")).collect()
+    };
+
+    tape.play(FIRST, Instant::now());
+    car.wait_until_heard();
+    wait_for("the position to move on", || {
+        car.hear(Some(1.0));
+        tape.position() > 0.2
+    });
+    let started = asked();
+    assert!(started[0].contains(r#""media":"pod://1""#), "{started:?}");
+    assert!(started[1].contains(r#""position":1"#), "{started:?}");
+
+    tape.go_to(300.0, Instant::now() + Duration::from_secs(5));
+    assert_eq!(tape.position(), 300.0);
+    wait_for("the sound after the jump", || {
+        car.hear(Some(1.0)) > AUDIBLE && tape.position() > 300.0
+    });
+    let jumped = asked();
+    assert!(jumped.len() == 1 && jumped[0].contains(r#""position":300"#), "{jumped:?}");
+
+    tape.play(SECOND, Instant::now());
+    assert_eq!(tape.position(), 0.0);
+    wait_for("the next episode", || car.hear(Some(1.0)) > AUDIBLE && tape.position() > 0.0);
+    assert!(asked()[0].contains(r#""media":"pod://2""#));
 }

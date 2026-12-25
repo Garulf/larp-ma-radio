@@ -77,6 +77,12 @@ impl Player {
         self.receive(selected.into_iter().chain(station).chain(nearby.into_iter().flatten()));
         let playing = self.streams.iter().find(|(index, _)| Some(*index) == station);
         let level = volume.unwrap_or(0.0) * scene.map_or(1.0, |scene| ducking(&scene));
+        if let (Some(heard), Some((index, _))) = (heard, playing)
+            && heard.station == *index
+            && let Some(tape) = self.stations[*index].tape()
+        {
+            tape.heard();
+        }
         let song = playing.and_then(|(index, stream)| Some((*index, stream.song()?)));
         *self.deck.lock().unwrap() = Deck {
             song,

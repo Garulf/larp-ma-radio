@@ -12,10 +12,13 @@ pub mod music_assistant;
 #[cfg(windows)]
 pub mod output;
 pub mod player;
+pub mod podcast_page;
+pub mod podcasts;
 pub mod registry;
 pub mod scene;
 pub mod signatures;
 pub mod song;
 pub mod station;
 pub mod station_stream;
+pub mod tape;
 pub mod tiles;
