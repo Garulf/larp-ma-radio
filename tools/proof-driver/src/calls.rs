@@ -104,7 +104,12 @@ pub fn seek_around(request: &str) {
 
 /// `request` holds up to eight places in the game. Functions once listed stay so until a reload.
 /// Of very many calls, only the first with each second argument is listed.
+/// `near <value>` at the end lists all calls around those that have the value as an argument.
 pub fn list(request: &str) {
+    let (request, near) = match request.split_once("near") {
+        Some((places, value)) => (places, u64::from_str_radix(value.trim(), 16).ok()),
+        None => (request, None),
+    };
     for place in request.split_whitespace().filter_map(|text| usize::from_str_radix(text, 16).ok())
     {
         let mut places = PLACES.lock().unwrap();
@@ -122,6 +127,9 @@ pub fn list(request: &str) {
     let mut calls = CALLS.lock().unwrap().take().unwrap_or_default();
     let places = PLACES.lock().unwrap();
     let count = calls.len();
+    if let Some(near) = near {
+        keep_near(near, &mut calls);
+    }
     let mut times: BTreeMap<(usize, u64), u32> = BTreeMap::new();
     calls
         .iter()
@@ -145,6 +153,21 @@ pub fn list(request: &str) {
         log(&format!("long {ms:.2} thread {thread}: {arguments:x?} {took_us} us"));
     }
     log(&format!("listed {count} calls"));
+}
+
+fn keep_near(value: u64, calls: &mut Vec<Call>) {
+    const BEFORE: usize = 10;
+    const AFTER: usize = 60;
+    let has_value = |call: &Call| call.arguments.contains(&value);
+    let Some(thread) = calls.iter().find(|call| has_value(call)).map(|call| call.thread) else {
+        return calls.clear();
+    };
+    calls.retain(|call| call.thread == thread);
+    calls.sort_by_key(|call| call.at);
+    let first = calls.iter().position(has_value).unwrap_or(0);
+    let last = calls.iter().rposition(has_value).unwrap_or(0);
+    calls.truncate(last + AFTER);
+    calls.drain(..first.saturating_sub(BEFORE));
 }
 
 fn hook(place: usize, slot: usize) -> bool {
