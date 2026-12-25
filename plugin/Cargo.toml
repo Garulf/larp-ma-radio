@@ -1,0 +1,20 @@
+[package]
+name = "larp-ma-radio-plugin"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "The ViceHook plugin that puts the stations in the game"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(windows)'.dependencies]
+larp-ma-radio = { path = ".." }
+vicehook = { git = "https://github.com/0x000NULL/vicehook", tag = "v0.32.0" }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+] }

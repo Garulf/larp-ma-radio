@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The running game, seen from a ViceHook script.
 
-use crate::registry::Game;
-use crate::scene::{CarRadio, Scene};
-use crate::signatures::*;
+use larp_ma_radio::registry::Game;
+use larp_ma_radio::scene::{CarRadio, Scene};
+use larp_ma_radio::signatures::*;
 use std::ffi::c_void;
 use vicehook::natives::{AUDIO, ENTITY, PED, PLAYER};
 use vicehook::{Arg, Entity, sys};

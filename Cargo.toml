@@ -1,5 +1,5 @@
 [workspace]
-members = ["tools/listen", "tools/proof-driver"]
+members = ["plugin", "tools/listen", "tools/proof-driver"]
 
 [package]
 name = "larp-ma-radio"
@@ -8,10 +8,6 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Music Assistant stations on the game radio, for larp"
 publish = false
-
-[lib]
-name = "larp_ma_radio"
-crate-type = ["cdylib", "rlib"]
 
 [profile.release]
 panic = "unwind"
@@ -22,10 +18,3 @@ nanomp3-core = "0.2.0"
 
 [target.'cfg(windows)'.dependencies]
 cpal = "0.18.2"
-vicehook = { git = "https://github.com/0x000NULL/vicehook", tag = "v0.32.0" }
-windows-sys = { version = "0.61", features = [
-    "Win32_Foundation",
-    "Win32_System_Diagnostics_Debug",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Threading",
-] }

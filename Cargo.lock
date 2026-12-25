@@ -253,6 +253,13 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "nanomp3-core",
+]
+
+[[package]]
+name = "larp-ma-radio-plugin"
+version = "0.1.0"
+dependencies = [
+ "larp-ma-radio",
  "vicehook",
  "windows-sys",
 ]

@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::config::{self, StationConfig};
 use crate::live_game::{LiveGame, Settings};
-use crate::output;
-use crate::player::{Player, SceneBoard, SharedDeck};
-use crate::registry::{NewStation, Outcome, Registry};
+use larp_ma_radio::config::{self, StationConfig};
+use larp_ma_radio::output;
+use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
+use larp_ma_radio::registry::{NewStation, Outcome, Registry};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
