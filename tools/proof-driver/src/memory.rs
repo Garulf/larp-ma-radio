@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Searches the memory the game writes to, on a thread of its own so that the game goes on.
+//! Searches the game's memory, on a thread of its own so that the game goes on.
 
 use crate::log;
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
@@ -7,7 +7,10 @@ use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 const PIECE: usize = 1 << 24;
-const MOST_SHOWN: usize = 60;
+const MOST_SHOWN: usize = 9000;
+const BEFORE: usize = 16;
+const READABLE: [u32; 5] =
+    [PAGE_READWRITE, PAGE_WRITECOPY, PAGE_READONLY, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE];
 
 /// A page of zeroes that is never freed.
 pub fn allocate() -> u64 {
@@ -44,7 +47,7 @@ pub fn find(what: &str, within: std::ops::Range<usize>) {
         let mut found = Vec::new();
         let mut searched = 0;
         let mut piece = vec![0; PIECE];
-        let regions = written_regions().into_iter().filter_map(|(start, size)| {
+        let regions = readable_regions().into_iter().filter_map(|(start, size)| {
             let (from, to) = (start.max(within.start), (start + size).min(within.end));
             (from < to).then(|| (from, to - from))
         });
@@ -61,7 +64,9 @@ pub fn find(what: &str, within: std::ops::Range<usize>) {
         let (count, seconds) = (found.len(), start.elapsed().as_secs_f32());
         log(&format!("found {what} {count} times in {} MB, {seconds:.1} s", searched >> 20));
         for place in found.iter().take(MOST_SHOWN) {
-            log(&format!("{what} is at {place:#x}"));
+            let mut around = [0; 48];
+            let around = read(place - BEFORE, &mut around);
+            log(&format!("{what} is at {place:#x}: {}", crate::hex(around)));
         }
     });
 }
@@ -93,7 +98,7 @@ fn read(address: usize, into: &mut [u8]) -> &[u8] {
     &into[..length]
 }
 
-fn written_regions() -> Vec<(usize, usize)> {
+fn readable_regions() -> Vec<(usize, usize)> {
     let mut regions = Vec::new();
     let mut address = 0;
     loop {
@@ -106,7 +111,7 @@ fn written_regions() -> Vec<(usize, usize)> {
             return regions;
         }
         let start = region.BaseAddress as usize;
-        if region.State == MEM_COMMIT && region.Protect == PAGE_READWRITE {
+        if region.State == MEM_COMMIT && READABLE.contains(&region.Protect) {
             regions.push((start, region.RegionSize));
         }
         address = start + region.RegionSize;

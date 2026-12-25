@@ -93,7 +93,8 @@ fn run() {
                 "tiles" => log_tiles().unwrap_or_else(|| log("the tile list is unreadable")),
                 "stations" => log_stations().unwrap_or_else(|| log("the stations are unreadable")),
                 "pace" => log_pace(),
-                "natives" => natives::list(),
+                "natives" => natives::list(""),
+                of if of.starts_with("natives ") => natives::list(of[8..].trim()),
                 "times" => log_times(),
                 "texts" => texts::note(),
                 // SAFETY: a plain request to ViceHook, which reloads once the scripts have paused.
