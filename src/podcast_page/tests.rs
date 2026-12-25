@@ -203,3 +203,29 @@ fn free_memory_is_found_in_whichever_block_has_enough() {
     assert!(!fits(&words, 0x100), "new objects go somewhere else");
     assert!(!has_free_block(|_| None, thread, 1));
 }
+
+const FIRST: u32 = 0x6478_a208;
+const OURS: u32 = 0x6866_3b1a;
+
+/// As the script's method keeps them: what is looked for, a flag, the list, and then the episode,
+/// its title, a flag, its track and a flag.
+fn kept(looked_for: u32) -> [u64; KEPT] {
+    [looked_for.into(), 1, 0x1_b2d4_acf8, FIRST.into(), 0x3848_5e07, 1, 0xe7ee_afb7, 1]
+}
+
+#[test]
+fn the_script_finds_our_episode_when_it_looks_for_it() {
+    let mut slots = kept(OURS);
+    assert!(put_into_lookup(&mut slots, FIRST, OURS));
+    assert_eq!(slots, [OURS.into(), 1, 0x1_b2d4_acf8, OURS.into(), 0x3848_5e07, 1, OURS.into(), 1]);
+}
+
+#[test]
+fn other_uses_of_the_episode_list_stay_as_they_are() {
+    let mut other_track = kept(0x97ad_8b4c);
+    assert!(!put_into_lookup(&mut other_track, FIRST, OURS));
+    assert_eq!(other_track, kept(0x97ad_8b4c));
+    let mut other_method = kept(OURS);
+    assert!(!put_into_lookup(&mut other_method, 0x4ab6_8b88, OURS));
+    assert_eq!(other_method, kept(OURS));
+}

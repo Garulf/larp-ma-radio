@@ -1,17 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the game's scripts ask the game about podcasts. Its own podcasts are all on one station.
-//! While an episode of ours is on, the radio is tuned to a hidden station of ours instead, and the
-//! scripts are told that it is theirs.
+//! While an episode of ours is on, the game has nothing to play there, and the questions about the
+//! station are answered from the tape.
 
 use crate::hook::Original;
+use larp_ma_radio::podcast_page::{KEPT, put_into_lookup};
+use larp_ma_radio::podcasts::STATION;
 use larp_ma_radio::signatures::*;
 use larp_ma_radio::tape::Tape;
 use std::ffi::c_void;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 use windows_sys::Win32::Foundation::HMODULE;
-
-const PODCASTS: u32 = 0x4854_8c26;
 
 /// How a script calls the game. Each argument and answer takes eight bytes. A negative count asks
 /// the function for its name instead.
@@ -25,18 +25,8 @@ struct Call {
 
 type Native = unsafe extern "system" fn(&Call);
 
-struct Ours {
-    tape: Arc<Tape>,
-    station: u32,
-}
+static TAPE: OnceLock<Arc<Tape>> = OnceLock::new();
 
-static OURS: OnceLock<Ours> = OnceLock::new();
-/// The radio that a script last switched, which is the one it then starts an episode on.
-static RADIO: Mutex<Option<[u64; 2]>> = Mutex::new(None);
-
-static SWITCH: Original = Original::new();
-static TUNE: Original = Original::new();
-static STATION: Original = Original::new();
 static PLAY: Original = Original::new();
 static MISSING: Original = Original::new();
 static TRACK: Original = Original::new();
@@ -44,12 +34,9 @@ static LENGTH: Original = Original::new();
 static POSITION: Original = Original::new();
 static JUMP: Original = Original::new();
 
-/// Lets the scripts play the tape's episodes on `station`, if the game's code is as expected.
-pub fn attach(module: HMODULE, tape: Arc<Tape>, station: u32) -> bool {
-    let hooks: [(&'static Original, Function, Native); 9] = [
-        (&SWITCH, SWITCH_RADIO, switch_radio),
-        (&TUNE, TUNE_RADIO, tune_radio),
-        (&STATION, STATION_OF_RADIO, station_of_radio),
+/// Lets the scripts play the tape's episodes, if the game's code is as expected.
+pub fn attach(module: HMODULE, tape: Arc<Tape>) -> bool {
+    let hooks: [(&'static Original, Function, Native); 6] = [
         (&PLAY, PLAY_EPISODE, play_episode),
         (&MISSING, IS_MISSING, is_missing),
         (&TRACK, CURRENT_TRACK, current_track),
@@ -61,7 +48,7 @@ pub fn attach(module: HMODULE, tape: Arc<Tape>, station: u32) -> bool {
     let hooked = hooks.into_iter().all(|(original, game, ours)| unsafe {
         original.hook(module, game, ours as *const c_void)
     });
-    hooked && OURS.set(Ours { tape, station }).is_ok()
+    hooked && TAPE.set(tape).is_ok()
 }
 
 impl Call {
@@ -83,70 +70,48 @@ impl Call {
         unsafe { std::mem::transmute::<*mut c_void, Native>(original)(self) }
     }
 
+    fn put_into_lookup(&self, asked: u32, on: u32) -> bool {
+        // SAFETY: the arguments are on the script's stack, above what the calling method keeps.
+        // Only one method asks this, and it keeps more than that.
+        let kept = unsafe { &mut *self.arguments.sub(KEPT).cast_mut().cast::<[u64; KEPT]>() };
+        put_into_lookup(kept, asked, on)
+    }
+
     /// The tape, if the script asks about the podcasts and one of ours is on.
     fn about_ours(&self) -> Option<&'static Tape> {
         let [station] = self.arguments()?;
-        let ours = OURS.get().filter(|ours| station as u32 == PODCASTS && ours.tape.on().is_some());
-        ours.map(|ours| &*ours.tape)
+        TAPE.get()
+            .filter(|tape| station as u32 == STATION && tape.on().is_some())
+            .map(|tape| &**tape)
     }
 }
 
-fn note_radio(call: &Call) {
-    if let Some(radio) = call.arguments::<2>() {
-        *RADIO.lock().unwrap_or_else(PoisonError::into_inner) = Some(radio);
-    }
-}
-
-unsafe extern "system" fn switch_radio(call: &Call) {
-    note_radio(call);
-    call.hand_on(&SWITCH);
-}
-
-unsafe extern "system" fn tune_radio(call: &Call) {
-    note_radio(call);
-    call.hand_on(&TUNE);
-}
-
-unsafe extern "system" fn station_of_radio(call: &Call) {
-    let asked = call.arguments::<2>().is_some();
-    call.hand_on(&STATION);
-    // SAFETY: the game's function has just put its answer there.
-    let station = || unsafe { call.answers.read_unaligned() } as u32;
-    if asked && OURS.get().is_some_and(|ours| ours.station == station()) {
-        call.answer(PODCASTS);
-    }
-}
-
+/// The script passes on the chosen episode, to be played at once, and then those that follow it.
 unsafe extern "system" fn play_episode(call: &Call) {
-    if let (Some([station, episode]), Some(ours)) = (call.arguments(), OURS.get())
-        && station as u32 == PODCASTS
+    if let (Some([station, episode, _, at_once]), Some(tape)) = (call.arguments(), TAPE.get())
+        && station as u32 == STATION
     {
-        if ours.tape.play(episode as u32, Instant::now()) {
-            return tune_to(ours.station);
+        let (episode, at_once) = (episode as u32, at_once as u32 != 0);
+        let ours = if at_once { tape.play(episode, Instant::now()) } else { tape.then(episode) };
+        if ours {
+            return;
         }
-        ours.tape.eject();
+        if at_once {
+            tape.eject();
+        }
     }
     call.hand_on(&PLAY);
 }
 
-fn tune_to(station: u32) {
-    let Some(radio) = *RADIO.lock().unwrap_or_else(PoisonError::into_inner) else { return };
-    let arguments = [radio[0], radio[1], station.into()];
-    let mut answer = 0;
-    let call = Call {
-        arguments: arguments.as_ptr(),
-        answers: &mut answer,
-        argument_count: arguments.len() as i32,
-        answer_count: 1,
-    };
-    call.hand_on(&TUNE);
-}
-
 unsafe extern "system" fn is_missing(call: &Call) {
-    let known = |[station, episode]: [u64; 2]| {
-        station as u32 == PODCASTS && OURS.get().is_some_and(|ours| ours.tape.has(episode as u32))
+    let is_ours = |[station, episode]: [u64; 2]| {
+        let tape = TAPE.get().filter(|_| station as u32 == STATION);
+        tape.is_some_and(|tape| {
+            let asked = episode as u32;
+            tape.has(asked) || tape.on().is_some_and(|on| call.put_into_lookup(asked, on))
+        })
     };
-    match call.arguments().is_some_and(known) {
+    match call.arguments().is_some_and(is_ours) {
         true => call.answer(0),
         false => call.hand_on(&MISSING),
     }

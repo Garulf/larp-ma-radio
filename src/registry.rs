@@ -45,9 +45,6 @@ const UNLOCKED: u64 = 0x964;
 const STATION_DESCRIPTOR: u64 = 0x360;
 const DESCRIPTOR_TYPE: u8 = 0x10;
 const CATEGORY_MASK: u32 = 0x3c;
-const ON_WHEEL: u32 = 0;
-/// The game unlocks stations of the first kind by itself, but none of these.
-const NOT_ON_WHEEL: u32 = 0x10;
 const WKTT_KEY: u32 = 0x8aa1_5692;
 const WKTT_ORDER: u32 = 22000;
 const TEMPLATE_KEY: u32 = 0xc774_fde1;
@@ -60,7 +57,6 @@ const MAX_BUILT: usize = 64;
 pub struct Registry {
     stations: Vec<u64>,
     built: usize,
-    hidden: Option<NewStation>,
 }
 
 #[derive(PartialEq)]
@@ -77,11 +73,6 @@ struct Survey {
 }
 
 impl Registry {
-    /// One that also keeps a station which can be tuned to but is not on the wheel.
-    pub fn hiding(station: Option<NewStation>) -> Self {
-        Self { hidden: station, ..Self::default() }
-    }
-
     /// Puts the wanted stations after the unlocked ones unless they are already there. Call it with
     /// the game's radio lock held.
     pub fn ensure(
@@ -92,7 +83,7 @@ impl Registry {
         let Some(before) = snapshot(game)? else {
             return Ok(Outcome::NotReady);
         };
-        if !self.stations.is_empty() && self.is_present(&before) {
+        if self.is_present(&before) {
             return Ok(Outcome::AlreadyPresent);
         }
         if before.total as usize != STOCK_COUNT {
@@ -103,26 +94,23 @@ impl Registry {
             return Ok(Outcome::NotReady);
         }
         let survey = survey(game, &before)?;
-        let hidden = self.hidden;
-        let all: Vec<NewStation> = wanted.iter().copied().chain(hidden).collect();
-        let stations = self.build(game, &survey, &all)?;
+        let stations = self.build(game, &survey, wanted)?;
         if snapshot(game)?.as_ref() != Some(&before) {
             return Err(Refusal::UnexpectedStation("table changed while building"));
         }
-        publish(game, &before, &stations, wanted.len())?;
+        publish(game, &before, &stations)?;
         self.stations = stations;
         Ok(Outcome::Added)
     }
 
     fn is_present(&self, table: &Snapshot) -> bool {
-        let (unlocked, locked) = table.slots.split_at(table.unlocked as usize);
-        let (on_wheel, hidden) =
-            self.stations.split_at(self.stations.len() - usize::from(self.hidden.is_some()));
-        let once =
-            |ours: &u64, slots: &[u64]| slots.iter().filter(|slot| *slot == ours).count() == 1;
-        table.total as usize == STOCK_COUNT + self.stations.len()
-            && on_wheel.iter().all(|ours| once(ours, unlocked))
-            && hidden.iter().all(|ours| once(ours, locked))
+        let unlocked = &table.slots[..table.unlocked as usize];
+        !self.stations.is_empty()
+            && table.total as usize == STOCK_COUNT + self.stations.len()
+            && self
+                .stations
+                .iter()
+                .all(|ours| unlocked.iter().filter(|slot| *slot == ours).count() == 1)
     }
 
     fn build(
@@ -137,11 +125,10 @@ impl Registry {
         let mut order = survey.highest_order;
         let mut stations = Vec::with_capacity(wanted.len());
         for station in wanted {
-            let category = if self.hidden == Some(*station) { NOT_ON_WHEEL } else { ON_WHEEL };
             order = order.checked_add(ORDER_STEP).ok_or(Refusal::UnexpectedStation("order"))?;
             self.built += 1;
             let built = game
-                .build_station(describe(survey.template, station.key, order, category))
+                .build_station(broadcast(survey.template, station.key, order))
                 .ok_or(Refusal::EngineFailed("station not built"))?;
             stations.push(built);
         }
@@ -149,9 +136,9 @@ impl Registry {
     }
 }
 
-fn describe(template: [u8; 80], key: u32, order: u32, category: u32) -> [u8; 80] {
+fn broadcast(template: [u8; 80], key: u32, order: u32) -> [u8; 80] {
     let mut descriptor = template;
-    let flags = u32_at(&template, 1) & !CATEGORY_MASK | category;
+    let flags = u32_at(&template, 1) & !CATEGORY_MASK;
     descriptor[1..5].copy_from_slice(&flags.to_le_bytes());
     descriptor[8..12].copy_from_slice(&key.to_le_bytes());
     descriptor[12..16].copy_from_slice(&order.to_le_bytes());
@@ -192,7 +179,7 @@ fn survey(game: &dyn Game, table: &Snapshot) -> Result<Survey, Refusal> {
         let order = u32_at(&descriptor, 12);
         if slot < table.unlocked as usize {
             wktt += usize::from(key == WKTT_KEY && order == WKTT_ORDER);
-            broadcasts += usize::from(u32_at(&descriptor, 1) & CATEGORY_MASK == ON_WHEEL);
+            broadcasts += usize::from(u32_at(&descriptor, 1) & CATEGORY_MASK == 0);
             highest_order = highest_order.max(order);
         }
         if key == TEMPLATE_KEY && u32_at(&descriptor, 0x3c) == 0 {
@@ -209,13 +196,7 @@ fn survey(game: &dyn Game, table: &Snapshot) -> Result<Survey, Refusal> {
     Ok(Survey { template, highest_order })
 }
 
-/// Puts the first `on_wheel` stations behind the unlocked ones and the rest behind all.
-fn publish(
-    game: &mut dyn Game,
-    before: &Snapshot,
-    stations: &[u64],
-    on_wheel: usize,
-) -> Result<(), Refusal> {
+fn publish(game: &mut dyn Game, before: &Snapshot, stations: &[u64]) -> Result<(), Refusal> {
     let added = stations.len() as u32;
     let table = before.manager + TABLE;
     let mut original = vec![0; (STOCK_COUNT + stations.len()) * 8];
@@ -224,16 +205,14 @@ fn publish(
     }
     let mut slots = before.slots.clone();
     let at = before.unlocked as usize;
-    let (shown, hidden) = stations.split_at(on_wheel);
-    slots.splice(at..at, shown.iter().copied());
-    slots.extend(hidden);
+    slots.splice(at..at, stations.iter().copied());
     let published: Vec<u8> = slots.iter().flat_map(|slot| slot.to_le_bytes()).collect();
 
     let total = before.manager + TOTAL;
     let unlocked = before.manager + UNLOCKED;
     if game.write(table, &published)
         && game.write(total, &(before.total + added).to_le_bytes())
-        && game.write(unlocked, &(before.unlocked + on_wheel as u32).to_le_bytes())
+        && game.write(unlocked, &(before.unlocked + added).to_le_bytes())
     {
         return Ok(());
     }

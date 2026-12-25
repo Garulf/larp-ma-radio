@@ -147,6 +147,25 @@ pub fn has_free_block(read: impl Fn(u64) -> Option<u64>, thread: u64, bytes: usi
     search().is_some()
 }
 
+/// What a script method keeps right before the arguments of its call to the game.
+pub const KEPT: usize = 8;
+
+/// The script knows which show is on by looking up the current track in a list of the game's
+/// episodes, which is written into the method that makes it. The method asks of each episode
+/// whether it is missing before it copies the episode from its own arguments. If it is looking for
+/// `on`, that takes the place of the episode `asked` about, so that the script finds it.
+pub fn put_into_lookup(kept: &mut [u64; KEPT], asked: u32, on: u32) -> bool {
+    const LOOKED_FOR: usize = 0;
+    const EPISODE: usize = 3;
+    const TRACK: usize = 6;
+    if kept[LOOKED_FOR] as u32 != on || kept[EPISODE] as u32 != asked {
+        return false;
+    }
+    kept[EPISODE] = on.into();
+    kept[TRACK] = on.into();
+    true
+}
+
 struct Maker<'a> {
     memory: &'a mut dyn ScriptMemory,
     module: u64,

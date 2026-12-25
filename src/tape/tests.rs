@@ -56,7 +56,7 @@ fn going_on_starts_where_it_was_last_heard() {
     let tape = tape();
     tape.play(FRESH, Instant::now());
     play_on(&tape, 30.0, 1);
-    tape.heard();
+    tape.heard(Instant::now());
     play_on(&tape, 33.0, 4);
     tape.stopped(tape.order().unwrap().turn);
     assert_eq!(tape.position(), 31.0);
@@ -116,4 +116,32 @@ fn a_late_stream_does_not_count_for_the_next_turn() {
     assert_eq!(tape.position(), 90.0);
     tape.eject();
     assert_eq!((tape.on(), tape.position()), (None, 0.0));
+}
+
+#[test]
+fn the_next_episode_follows_at_the_end() {
+    let tape = tape();
+    let now = Instant::now();
+    tape.play(BEGUN, now);
+    assert!(tape.then(FRESH) && !tape.then(77));
+    play_on(&tape, 590.0, 3);
+    tape.heard(now + LATER);
+    assert_eq!(tape.on(), Some(BEGUN));
+    play_on(&tape, 597.0, 3);
+    tape.heard(now + LATER);
+    assert_eq!((tape.on(), tape.position()), (Some(FRESH), 0.0));
+    play_on(&tape, 598.0, 2);
+    tape.heard(now + LATER);
+    assert_eq!(tape.on(), Some(FRESH), "nothing comes after it");
+}
+
+#[test]
+fn choosing_an_episode_forgets_what_was_to_follow() {
+    let tape = tape();
+    tape.play(BEGUN, Instant::now());
+    tape.then(FRESH);
+    tape.play(BEGUN, Instant::now());
+    play_on(&tape, 598.0, 2);
+    tape.heard(Instant::now());
+    assert_eq!(tape.on(), Some(BEGUN));
 }

@@ -7,6 +7,7 @@ use larp_ma_radio::config::{self, MAX_STATIONS, StationList, TOKEN_FILE};
 use larp_ma_radio::music_assistant::Server;
 use larp_ma_radio::output;
 use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
+use larp_ma_radio::podcasts;
 use larp_ma_radio::registry::{NewStation, Outcome, Registry};
 use larp_ma_radio::station::{Station, playlist_stations, podcast_station};
 use larp_ma_radio::tiles::{Tile, Wheel};
@@ -23,7 +24,6 @@ use windows_sys::Win32::System::LibraryLoader::{
 
 const STATION_LIST: &str = "larp-ma-radio.txt";
 const FIRST_KEY: u32 = 0x4d41_5231;
-const PODCAST_KEY: u32 = 0x4d41_504f;
 const LOOK_INTERVAL_MS: u32 = 50;
 const LOOKS_PER_TABLE_CHECK: u32 = 5;
 const PLAYER_INTERVAL: Duration = Duration::from_millis(50);
@@ -55,7 +55,6 @@ fn run() {
     let keys: Vec<NewStation> =
         (FIRST_KEY..).take(stations.len()).map(|key| NewStation { key }).collect();
     let tiles = wheel_look::prepare(&folder, &stations, &keys);
-    let hidden = podcasts.as_ref().map(|_| NewStation { key: PODCAST_KEY });
     let tape = podcasts.as_ref().and_then(Station::tape).cloned();
     let entries = tape.as_ref().map(|tape| wheel_look::prepare_podcasts(&folder, tape.shows()));
     stations.extend(podcasts);
@@ -72,16 +71,15 @@ fn run() {
     if now_playing.is_none() {
         log("song titles can't be shown: the game's code differs");
     }
-    if let Some((tape, entries)) = tape.zip(entries) {
+    if let Some((tape, entries)) = tape.clone().zip(entries) {
         log(&format!("adding {} podcast(s)", entries.len()));
-        let ready = podcast_calls::attach(module, tape, PODCAST_KEY)
-            && podcast_list::attach(module, entries, say);
+        let ready =
+            podcast_calls::attach(module, tape) && podcast_list::attach(module, entries, say);
         if !ready {
             log("podcasts can't be shown: the game's code differs");
         }
     }
-    let registry = Registry::hiding(hidden);
-    let mut watcher = TableWatcher { registry, tiles, ..TableWatcher::default() };
+    let mut watcher = TableWatcher { tiles, ..TableWatcher::default() };
     for look in 0u32.. {
         messages.try_iter().for_each(|message| log(&message));
         if look % LOOKS_PER_TABLE_CHECK == 0
@@ -90,8 +88,11 @@ fn run() {
             return log(&format!("stopped: {refusal}"));
         }
         if watcher.ready() {
-            let station_of =
-                |key| keys.iter().chain(&hidden).position(|station| station.key == key);
+            let episode_is_on = tape.as_ref().is_some_and(|tape| tape.on().is_some());
+            let station_of = |key| match key {
+                podcasts::STATION => episode_is_on.then_some(keys.len()),
+                _ => keys.iter().position(|station| station.key == key),
+            };
             if let Some(scene) = game.look(station_of, keys.len()) {
                 scenes.post(Instant::now(), scene);
                 let playing = deck.lock().unwrap().song.clone();
@@ -168,7 +169,7 @@ fn follow_game(mut player: Player, settings: Settings) {
 struct Lineup {
     /// Those in the player's list, and then the playlists.
     stations: Vec<Station>,
-    /// The station that plays them, which is not on the wheel.
+    /// What plays them, which is not on the wheel.
     podcasts: Option<Station>,
 }
 

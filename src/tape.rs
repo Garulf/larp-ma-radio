@@ -4,7 +4,7 @@
 
 use crate::podcasts::{Episode, Show};
 use crate::station_stream::SharedBuffer;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 const GAME_RESUMES_WITHIN: Duration = Duration::from_secs(1);
 /// An episode left this close to its end starts over.
 const NEARLY_OVER: f32 = 10.0;
+/// The next episode starts this long before the end, as the length is not exact.
+const OVER: f32 = 1.0;
 
 pub struct Tape {
     shows: Vec<Show>,
@@ -23,6 +25,8 @@ struct State {
     /// Its track list.
     on: Option<u32>,
     chosen_at: Option<Instant>,
+    /// The track lists of the episodes after it.
+    next: VecDeque<u32>,
     /// Goes up with every episode that is started and every jump within one.
     turn: u32,
     /// Where the sound in the buffer began, once there is some for this turn.
@@ -57,15 +61,18 @@ impl Tape {
     pub fn play(&self, track_list: u32, now: Instant) -> bool {
         let Some(episode) = self.episode(track_list) else { return false };
         let mut state = self.state();
-        state.turn += 1;
-        state.on = Some(track_list);
-        state.chosen_at = Some(now);
-        state.playing = None;
-        let over = |from: f32| from > episode.length - NEARLY_OVER && episode.length > 0.0;
-        if let Some(from) = state.left_off.get_mut(&track_list).filter(|from| over(**from)) {
-            *from = 0.0;
-        }
+        state.next.clear();
+        start(&mut state, episode, now);
         true
+    }
+
+    /// Puts an episode after those that are to be played. Says whether it is one of these.
+    pub fn then(&self, track_list: u32) -> bool {
+        let known = self.has(track_list);
+        if known {
+            self.state().next.push_back(track_list);
+        }
+        known
     }
 
     /// Something else is played instead.
@@ -108,13 +115,20 @@ impl Tape {
     }
 
     /// Notes that the player hears the episode now. It goes on from here if it is stopped, though
-    /// the server plays on for a while.
-    pub fn heard(&self) {
+    /// the server plays on for a while. At its end the next one starts.
+    pub fn heard(&self, now: Instant) {
         let mut state = self.state();
         let Some(episode) = state.on.and_then(|on| self.episode(on)) else { return };
-        if state.playing.is_some() {
-            let position = position(&state, episode);
-            state.left_off.insert(episode.track_list, position);
+        if state.playing.is_none() {
+            return;
+        }
+        let position = position(&state, episode);
+        state.left_off.insert(episode.track_list, position);
+        if episode.length > 0.0
+            && position >= episode.length - OVER
+            && let Some(next) = state.next.pop_front().and_then(|next| self.episode(next))
+        {
+            start(&mut state, next, now);
         }
     }
 
@@ -155,6 +169,17 @@ impl Tape {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn start(state: &mut State, episode: &Episode, now: Instant) {
+    state.turn += 1;
+    state.on = Some(episode.track_list);
+    state.chosen_at = Some(now);
+    state.playing = None;
+    let over = |from: f32| from > episode.length - NEARLY_OVER && episode.length > 0.0;
+    if let Some(from) = state.left_off.get_mut(&episode.track_list).filter(|from| over(**from)) {
+        *from = 0.0;
     }
 }
 

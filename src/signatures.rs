@@ -46,10 +46,6 @@ pub const NEW_ARRAY: Function = function(0x51a_42f0, 0x4156_5657_5348_83ec_488b_
 /// Takes the next free piece of the scripts' memory, whose free blocks `podcast_page` measures.
 pub const TAKE_MEMORY: Function = function(0x4f6_7510, 0x4157_4156_4155_4154_5657_5348_83ec_308b);
 /// The rest are called by the scripts themselves, each with a pointer to a `Call`.
-pub const SWITCH_RADIO: Function = function(0x4bf_73e0, 0x5648_83ec_4083_7910_0048_89ce_0f88_9e00);
-pub const TUNE_RADIO: Function = function(0x4bf_8a80, 0x5657_4883_ec38_8379_1000_4889_ce78_3f48);
-pub const STATION_OF_RADIO: Function =
-    function(0x4bf_40d0, 0x5657_5348_83ec_4083_7910_0048_89ce_784e);
 pub const PLAY_EPISODE: Function = function(0x4bf_0ed0, 0x5657_4883_ec28_8379_1000_4889_ce78_3a48);
 pub const IS_MISSING: Function = function(0x4bf_66f0, 0x5657_4883_ec28_8379_1000_4889_ce78_3448);
 pub const CURRENT_TRACK: Function = function(0x4bf_3d20, 0x5657_5348_83ec_3083_7910_0048_89ce_7843);

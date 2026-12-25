@@ -81,7 +81,7 @@ impl Player {
             && heard.station == *index
             && let Some(tape) = self.stations[*index].tape()
         {
-            tape.heard();
+            tape.heard(now);
         }
         let song = playing.and_then(|(index, stream)| Some((*index, stream.song()?)));
         *self.deck.lock().unwrap() = Deck {
