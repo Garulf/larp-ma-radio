@@ -1,5 +1,5 @@
 [workspace]
-members = ["tools/proof-driver"]
+members = ["tools/listen", "tools/proof-driver"]
 
 [package]
 name = "larp-ma-radio"
@@ -21,9 +21,11 @@ strip = "debuginfo"
 nanomp3-core = "0.2.0"
 
 [target.'cfg(windows)'.dependencies]
+cpal = "0.18.2"
 vicehook = { git = "https://github.com/0x000NULL/vicehook", tag = "v0.32.0" }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ] }

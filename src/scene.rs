@@ -46,7 +46,7 @@ impl Scene {
             return settled.then_some(Audible { station, left: 1.0, right: 1.0, in_cabin: true });
         }
         let metres = length(from(self.player, car.position));
-        if !(metres < EARSHOT) {
+        if metres.is_nan() || metres >= EARSHOT {
             return None;
         }
         let level = (1.0 - metres / EARSHOT).powi(2);
@@ -65,7 +65,7 @@ impl Scene {
         let toward = ground(from(self.camera, place));
         let right = ground(self.camera_right);
         let scale = length(toward) * length(right);
-        if !(scale > 0.0001) {
+        if scale.is_nan() || scale <= 0.0001 {
             return 0.0;
         }
         ((toward[0] * right[0] + toward[1] * right[1]) / scale).clamp(-1.0, 1.0)
