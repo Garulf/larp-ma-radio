@@ -45,6 +45,9 @@ const UNLOCKED: u64 = 0x964;
 const STATION_DESCRIPTOR: u64 = 0x360;
 const DESCRIPTOR_TYPE: u8 = 0x10;
 const CATEGORY_MASK: u32 = 0x3c;
+const ON_WHEEL: u32 = 0;
+/// The game unlocks stations of the first kind by itself, but none of these.
+const NOT_ON_WHEEL: u32 = 0x10;
 const WKTT_KEY: u32 = 0x8aa1_5692;
 const WKTT_ORDER: u32 = 22000;
 const TEMPLATE_KEY: u32 = 0xc774_fde1;
@@ -134,10 +137,11 @@ impl Registry {
         let mut order = survey.highest_order;
         let mut stations = Vec::with_capacity(wanted.len());
         for station in wanted {
+            let category = if self.hidden == Some(*station) { NOT_ON_WHEEL } else { ON_WHEEL };
             order = order.checked_add(ORDER_STEP).ok_or(Refusal::UnexpectedStation("order"))?;
             self.built += 1;
             let built = game
-                .build_station(broadcast(survey.template, station.key, order))
+                .build_station(describe(survey.template, station.key, order, category))
                 .ok_or(Refusal::EngineFailed("station not built"))?;
             stations.push(built);
         }
@@ -145,9 +149,9 @@ impl Registry {
     }
 }
 
-fn broadcast(template: [u8; 80], key: u32, order: u32) -> [u8; 80] {
+fn describe(template: [u8; 80], key: u32, order: u32, category: u32) -> [u8; 80] {
     let mut descriptor = template;
-    let flags = u32_at(&template, 1) & !CATEGORY_MASK;
+    let flags = u32_at(&template, 1) & !CATEGORY_MASK | category;
     descriptor[1..5].copy_from_slice(&flags.to_le_bytes());
     descriptor[8..12].copy_from_slice(&key.to_le_bytes());
     descriptor[12..16].copy_from_slice(&order.to_le_bytes());
@@ -188,7 +192,7 @@ fn survey(game: &dyn Game, table: &Snapshot) -> Result<Survey, Refusal> {
         let order = u32_at(&descriptor, 12);
         if slot < table.unlocked as usize {
             wktt += usize::from(key == WKTT_KEY && order == WKTT_ORDER);
-            broadcasts += usize::from(u32_at(&descriptor, 1) & CATEGORY_MASK == 0);
+            broadcasts += usize::from(u32_at(&descriptor, 1) & CATEGORY_MASK == ON_WHEEL);
             highest_order = highest_order.max(order);
         }
         if key == TEMPLATE_KEY && u32_at(&descriptor, 0x3c) == 0 {

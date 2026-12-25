@@ -298,6 +298,8 @@ fn a_hidden_station_goes_behind_all_and_is_not_unlocked() {
     assert_eq!(registry.ensure(&mut game, &[FIRST]), Ok(Outcome::Added));
     assert_eq!((game.u32(TOTAL), game.u32(UNLOCKED)), (143, 23));
     assert_eq!((game.slots_with(FIRST), game.slots_with(SECOND)), (vec![22], vec![142]));
+    let categories: Vec<_> = game.built.iter().map(|it| u32_at(it, 1) & CATEGORY_MASK).collect();
+    assert_eq!(categories, [ON_WHEEL, NOT_ON_WHEEL]);
     assert_eq!(registry.ensure(&mut game, &[FIRST]), Ok(Outcome::AlreadyPresent));
     game.load_stock_table(22);
     assert_eq!(registry.ensure(&mut game, &[FIRST]), Ok(Outcome::Added));

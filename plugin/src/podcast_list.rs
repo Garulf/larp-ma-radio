@@ -28,6 +28,7 @@ type MakeArray = unsafe extern "system" fn(u64, u32) -> u64;
 
 struct Ours {
     entries: Vec<Entry>,
+    find_thread: FindThread,
     log: Sender<String>,
 }
 
@@ -41,6 +42,7 @@ static SHOWS: AtomicU32 = AtomicU32::new(0);
 
 /// Shows the entries on the page from now on, if the game's code is as expected.
 pub fn attach(module: HMODULE, entries: Vec<Entry>, log: Sender<String>) -> bool {
+    let Some(find_thread) = how_to_find_thread() else { return false };
     // SAFETY: both of ours take and give what the game's do.
     let hooked = is_as_expected(NEW_ARRAY)
         && is_as_expected(TAKE_MEMORY)
@@ -48,7 +50,7 @@ pub fn attach(module: HMODULE, entries: Vec<Entry>, log: Sender<String>) -> bool
             MAKE.hook(module, NEW_OBJECT, new_object as *const c_void)
                 && FIND.hook(module, FIND_METHOD, find_method as *const c_void)
         };
-    hooked && OURS.set(Ours { entries, log }).is_ok()
+    hooked && OURS.set(Ours { entries, find_thread, log }).is_ok()
 }
 
 fn game(place: u64) -> u64 {
@@ -123,7 +125,10 @@ impl ScriptMemory for Live {
     }
 
     fn has_room(&mut self, bytes: usize) -> bool {
-        has_free_block(read_word, this_thread(), bytes)
+        let Some(ours) = OURS.get() else { return false };
+        // SAFETY: `attach` found the function in the game's code.
+        let thread = read_word(unsafe { (ours.find_thread)() } as u64);
+        thread.is_some_and(|thread| has_free_block(read_word, thread, bytes))
     }
 
     fn object(&mut self, kind: u64) -> Option<u64> {
@@ -163,17 +168,38 @@ fn read_word(address: u64) -> Option<u64> {
     read_memory(address, &mut word).then(|| u64::from_le_bytes(word))
 }
 
-/// What the game keeps for the thread that this runs on.
-fn this_thread() -> u64 {
-    let thread: u64;
-    // SAFETY: Windows keeps the list of these there for every thread, and the game's is the first.
+/// How the game's code gets at what it keeps for the thread that it runs on.
+type FindThread = unsafe extern "system" fn() -> *const u64;
+
+/// The game finds the place itself. Where larp loads the game like a library, it has replaced this
+/// with a call to a function of its own.
+fn how_to_find_thread() -> Option<FindThread> {
+    const PLACE: u64 = 0x3e2_07e0;
+    const BY_ITSELF: [u8; 9] = [0x65, 0x48, 0x8b, 0x04, 0x25, 0x58, 0, 0, 0];
+    let mut code = [0; 9];
+    read_memory(game(PLACE), &mut code).then_some(())?;
+    match code {
+        BY_ITSELF => Some(first_thread_slot),
+        [0xe8, a, b, c, d, 0x0f, 0x1f, 0x40, 0x00] => {
+            const CALL_LENGTH: u64 = 5;
+            let distance = i64::from(i32::from_le_bytes([a, b, c, d]));
+            let target = (game(PLACE) + CALL_LENGTH).checked_add_signed(distance)?;
+            // SAFETY: larp's function takes nothing and gives the place in `rax`.
+            Some(unsafe { std::mem::transmute::<u64, FindThread>(target) })
+        }
+        _ => None,
+    }
+}
+
+unsafe extern "system" fn first_thread_slot() -> *const u64 {
+    let slots;
+    // SAFETY: Windows keeps the address of these slots there for every thread.
     unsafe {
         std::arch::asm!(
-            "mov {0}, gs:[0x58]",
-            "mov {0}, [{0}]",
-            out(reg) thread,
+            "mov {}, gs:[0x58]",
+            out(reg) slots,
             options(nostack, readonly, preserves_flags),
         );
     }
-    thread
+    slots
 }

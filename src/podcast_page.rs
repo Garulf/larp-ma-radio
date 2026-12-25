@@ -106,13 +106,15 @@ fn template(memory: &dyn ScriptMemory, items: u64) -> Option<[u8; DELEGATE_SIZE]
     memory.read(word(memory, tile + TILE_DELEGATE)?, &mut delegate).then_some(delegate)
 }
 
-/// More than enough for everything `append` makes.
+/// More than enough for everything `append` makes, and as much again as other scripts may use up
+/// meanwhile. If the collector ran before all is in the list, it would free what is not.
 fn size_of_all(entries: &[Entry], count: u32) -> usize {
     const PER_SHOW: usize = 0x200;
     const PER_EPISODE: usize = 0x30;
     let rows = count as usize + entries.len();
     let episodes: usize = entries.iter().map(|entry| entry.episodes.len()).sum();
-    0x100 + rows * 8 + entries.len() * PER_SHOW + episodes * PER_EPISODE
+    const FOR_OTHERS: usize = 0x1_0000;
+    FOR_OTHERS + 0x100 + rows * 8 + entries.len() * PER_SHOW + episodes * PER_EPISODE
 }
 
 /// Whether so many bytes fit into one of the free blocks from which the game's scripts get their

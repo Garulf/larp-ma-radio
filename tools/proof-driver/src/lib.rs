@@ -16,6 +16,7 @@
 //! touches it in the next seconds and `calls <place>` lists the calls to a function.
 //! `natives` writes down what the interpreted scripts ask of the game in the next seconds.
 //! `append <address>` adds an entry to the page of podcasts each time it is shown.
+//! `times` shows how long each plugin takes per frame, on average and lately at most.
 //! `around <what> <methods>` looks for something in the script's memory before and after them.
 #![cfg(windows)]
 
@@ -93,6 +94,7 @@ fn run() {
                 "stations" => log_stations().unwrap_or_else(|| log("the stations are unreadable")),
                 "pace" => log_pace(),
                 "natives" => natives::list(),
+                "times" => log_times(),
                 "texts" => texts::note(),
                 // SAFETY: a plain request to ViceHook, which reloads once the scripts have paused.
                 "reload" => unsafe { sys::requestPluginReload() },
@@ -195,6 +197,16 @@ fn peek_at(request: &str) -> Option<()> {
         log(&format!("{:#x}: {}", address + at, hex(&read::<32>(address + at)?)));
     }
     Some(())
+}
+
+fn log_times() {
+    // SAFETY: plain queries of ViceHook, and the maximum goes into a local.
+    let times = (0..unsafe { sys::getPluginCount() }).map(|index| unsafe {
+        let mut most = 0.0;
+        let average = sys::getPluginTime(index, &mut most);
+        format!("plugin {index}: {average:.2} ms, at most {most:.2} ms")
+    });
+    log(&times.collect::<Vec<_>>().join("; "));
 }
 
 /// The bytes in groups of four, each group as the number the game would read there.
