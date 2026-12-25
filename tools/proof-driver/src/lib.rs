@@ -15,6 +15,8 @@
 //! `label <hash> <text>` gives a label its text. `watch <address> <w or rw>` notes which code
 //! touches it in the next seconds and `calls <place>` lists the calls to a function.
 //! `natives` writes down what the interpreted scripts ask of the game in the next seconds.
+//! `changed <model> <address> <values>` writes a field of a menu's data and tells the menu, once for
+//! each value, a frame apart, and `part <address>` only tells it, of an object among that data.
 //! `append <address>` adds an entry to the page of podcasts each time it is shown.
 //! `times` shows how long each plugin takes per frame, on average and lately at most.
 //! `around <what> <methods>` looks for something in the script's memory before and after them.
@@ -38,6 +40,7 @@ const STATION_DESCRIPTOR: u64 = 0x360;
 
 mod calls;
 mod memory;
+mod menus;
 mod natives;
 mod radios;
 mod shows;
@@ -94,7 +97,15 @@ fn run() {
                 "stations" => log_stations().unwrap_or_else(|| log("the stations are unreadable")),
                 "pace" => log_pace(),
                 "natives" => natives::list(""),
+                change if change.starts_with("changed ") => {
+                    let done = menus::change(change[8..].trim()).is_some();
+                    log(&format!("menu changed: {done}"));
+                }
                 of if of.starts_with("natives ") => natives::list(of[8..].trim()),
+                part if part.starts_with("part ") => {
+                    let done = menus::change_part(part[5..].trim()).is_some();
+                    log(&format!("part changed: {done}"));
+                }
                 "times" => log_times(),
                 "texts" => texts::note(),
                 // SAFETY: a plain request to ViceHook, which reloads once the scripts have paused.
