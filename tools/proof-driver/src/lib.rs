@@ -3,7 +3,7 @@
 //! `car`, `leave`, `enter`, `where`, and `away <metres>` to stand that far behind the car.
 #![cfg(windows)]
 
-use vicehook::natives::{ENTITY, PATHFIND, PED, PLAYER, TASK, VEHICLE};
+use vicehook::natives::{AUDIO, ENTITY, PATHFIND, PED, PLAYER, TASK, VEHICLE};
 use vicehook::{Entity, Vector3, spawn_vehicle, wait};
 
 const DRIVER_SEAT: i32 = -1;
@@ -51,7 +51,8 @@ fn run() {
                     let at = ENTITY::GET_ENTITY_COORDS(player, true);
                     let (x, y, z) = (at.x, at.y, at.z);
                     let seated = PED::IS_PED_SITTING_IN_ANY_VEHICLE(player);
-                    log(&format!("at {x:.0} {y:.0} {z:.0}, seated {seated}"));
+                    let station = AUDIO::GET_PLAYER_RADIO_STATION_INDEX();
+                    log(&format!("at {x:.0} {y:.0} {z:.0}, seated {seated}, station {station}"));
                 }
                 away if away.starts_with("away ") => {
                     let metres: f32 = away[5..].trim().parse().unwrap_or(5.0);
