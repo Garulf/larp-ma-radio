@@ -2,6 +2,7 @@
 """Serves an MP3 file over and over as a radio station, the way Web Broadcast does.
 
 Usage: fake-station.py <file.mp3> <port> [bytes per second]
+A station with "long" in its address sends a very long title.
 """
 
 import socketserver
@@ -10,22 +11,31 @@ import time
 
 TITLE_INTERVAL = 16384
 BURST_SECONDS = 2
+TITLE = "Test - Tone"
+LONG_TITLE = "Several Artists & Their Friends - A Song With A Very Long Name (feat. Somebody Else, YS & J3) (Official Video)"
+
+
+def title_block(title):
+    text = f"StreamTitle='{title}';".encode()
+    blocks = -(-len(text) // 16)
+    return bytes([blocks]) + text.ljust(blocks * 16, b"\0")
 
 
 class Station(socketserver.StreamRequestHandler):
     def handle(self):
+        request = self.rfile.readline()
         while self.rfile.readline().strip():
             pass
         print(time.strftime("%T"), "listener came", flush=True)
         head = f"HTTP/1.0 200 OK\r\nContent-Type: audio/mpeg\r\nicy-metaint: {TITLE_INTERVAL}\r\n\r\n"
-        title = b"StreamTitle='Test - Tone';".ljust(32, b"\0")
+        title = title_block(LONG_TITLE if b"long" in request else TITLE)
         start, sent = time.monotonic(), 0
         try:
             self.wfile.write(head.encode())
             while True:
                 at = sent % len(self.server.audio)
                 chunk = (self.server.audio[at:] + self.server.audio * 2)[:TITLE_INTERVAL]
-                self.wfile.write(chunk + (b"\0" if sent else b"\x02" + title))
+                self.wfile.write(chunk + (b"\0" if sent else title))
                 sent += len(chunk)
                 ahead = sent / self.server.rate - (time.monotonic() - start) - BURST_SECONDS
                 time.sleep(max(0, ahead))
