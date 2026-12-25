@@ -227,6 +227,21 @@ impl Car {
 }
 
 #[test]
+fn the_song_is_known_while_its_station_is_on() {
+    let server = Server::start();
+    let mut car = Car::new(vec![server.station("jazz")]);
+    let song = |car: &mut Car| {
+        car.step(Some(1.0));
+        car.deck.lock().unwrap().song.clone()
+    };
+    wait_for("the song", || song(&mut car).is_some());
+    let (station, playing) = song(&mut car).unwrap();
+    assert_eq!((station, &*playing.title, &*playing.artist), (0, "Tone", "Test"));
+    server.hang_up();
+    wait_for("no song", || song(&mut car).is_none());
+}
+
+#[test]
 fn music_carries_on_outside_and_stops_out_of_earshot() {
     let server = Server::start();
     let mut car = Car::new(vec![server.station("jazz")]);

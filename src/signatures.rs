@@ -18,6 +18,14 @@ pub const APP_MANAGER_POINTER: u64 = 0x999_abd8;
 pub const APP_STATE_GETTER: u64 = 0x4df_8430;
 pub const RADIO_VOLUME: u64 = 0x9f1_5e98;
 pub const MASTER_VOLUME: u64 = 0x9f1_5eac;
+pub const SONG_QUERY: u64 = 0x4c0_bbd0;
+pub const ARTIST_QUERY: u64 = 0x4c0_bd00;
+/// Both queries start with the same code. They are checked as they are hooked, since the stations
+/// play without them.
+pub const QUERY_START: [u8; 17] = [
+    0x56, 0x48, 0x83, 0xec, 0x50, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0x49, 0x08, 0x48, 0x89, 0x44, 0x24,
+    0x28,
+];
 const STATION_APPEND: u64 = 0x198_43c9;
 const UNLOCKED_QUERY: u64 = 0x4c0_8390;
 const STATION_LOOKUP: u64 = 0x533_5960;

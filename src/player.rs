@@ -4,6 +4,7 @@
 use crate::config::StationConfig;
 use crate::director::{Director, Target};
 use crate::scene::Scene;
+use crate::song::Song;
 use crate::station_stream::{SharedBuffer, StationStream};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -37,6 +38,8 @@ impl SceneBoard {
 pub struct Deck {
     pub audio: Option<SharedBuffer>,
     pub target: Target,
+    /// The station that is on and its song.
+    pub song: Option<(usize, Song)>,
 }
 
 pub type SharedDeck = Arc<Mutex<Deck>>;
@@ -72,7 +75,9 @@ impl Player {
             });
         }
         let level = volume.unwrap_or(0.0) * scene.map_or(1.0, |scene| ducking(&scene));
+        let song = self.playing.as_ref().and_then(|(index, stream)| Some((*index, stream.song()?)));
         *self.deck.lock().unwrap() = Deck {
+            song,
             audio: self.playing.as_ref().map(|(_, stream)| stream.buffer()),
             target: Target {
                 left: target.left * level,

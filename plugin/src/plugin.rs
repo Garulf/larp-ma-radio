@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::live_game::{LiveGame, Settings};
+use crate::now_playing::NowPlaying;
 use crate::wheel_look;
 use larp_ma_radio::config::{self, StationConfig};
 use larp_ma_radio::output;
@@ -11,6 +12,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
+use windows_sys::Win32::Foundation::HMODULE;
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleFileNameW,
     GetModuleHandleExW,
@@ -29,7 +31,7 @@ pub fn log(text: &str) {
 }
 
 fn run() {
-    let Some(folder) = module_folder() else {
+    let Some((module, folder)) = own_module() else {
         return log("the mod's folder is unknown; nothing was changed");
     };
     let stations = match read_station_list(&folder) {
@@ -47,7 +49,13 @@ fn run() {
     let keys: Vec<NewStation> =
         (FIRST_KEY..).take(stations.len()).map(|key| NewStation { key }).collect();
     let tiles = wheel_look::prepare(&folder, &stations, &keys);
-    let messages = start_playback(stations, scenes.clone(), game.settings());
+    let deck = SharedDeck::default();
+    let messages =
+        start_playback(stations, scenes.clone(), SharedDeck::clone(&deck), game.settings());
+    let mut now_playing = NowPlaying::attach(module);
+    if now_playing.is_none() {
+        log("song titles can't be shown: the game's code differs");
+    }
     let mut watcher = TableWatcher { tiles, ..TableWatcher::default() };
     for look in 0u32.. {
         messages.try_iter().for_each(|message| log(&message));
@@ -60,6 +68,12 @@ fn run() {
             let station_of = |key| keys.iter().position(|station| station.key == key);
             if let Some(scene) = game.look(station_of) {
                 scenes.post(Instant::now(), scene);
+                let tuned = scene.car.filter(|car| car.powered).and_then(|car| car.station);
+                let song = deck.lock().unwrap().song.clone();
+                let song = song.filter(|(station, _)| tuned == Some(*station));
+                if let Some(now_playing) = &mut now_playing {
+                    now_playing.show(game.car().zip(song.map(|(_, song)| song)));
+                }
             }
         }
         vicehook::wait(LOOK_INTERVAL_MS);
@@ -108,10 +122,10 @@ impl TableWatcher {
 fn start_playback(
     stations: Vec<StationConfig>,
     scenes: SceneBoard,
+    deck: SharedDeck,
     settings: Settings,
 ) -> Receiver<String> {
     let (log, messages) = channel();
-    let deck = SharedDeck::default();
     let player = Player::new(stations, scenes, SharedDeck::clone(&deck), Sender::clone(&log));
     std::thread::spawn(move || follow_game(player, settings));
     std::thread::spawn(move || output::run(deck, log));
@@ -133,9 +147,9 @@ fn read_station_list(folder: &Path) -> Result<Vec<StationConfig>, String> {
     Ok(list.stations)
 }
 
-/// The folder this module is in. The module also stays loaded from here on, because its threads would crash the game
-/// if ViceHook's reload key unloaded it.
-fn module_folder() -> Option<PathBuf> {
+/// This module and the folder it is in. It also stays loaded from here on, because its threads would
+/// crash the game if ViceHook's reload key unloaded it.
+fn own_module() -> Option<(HMODULE, PathBuf)> {
     let mut module = std::ptr::null_mut();
     let mut path = [0; 1024];
     // SAFETY: the address is inside this module, and the buffer's length is passed with it.
@@ -149,5 +163,5 @@ fn module_folder() -> Option<PathBuf> {
     };
     let known = !module.is_null() && (1..path.len()).contains(&length);
     let file = known.then(|| PathBuf::from(OsString::from_wide(&path[..length])))?;
-    Some(file.parent()?.to_owned())
+    Some((module, file.parent()?.to_owned()))
 }

@@ -6,6 +6,7 @@ use crate::config::StationConfig;
 use crate::decode::Mp3Stream;
 use crate::http;
 use crate::icy::TitleReader;
+use crate::song::Song;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -18,8 +19,11 @@ const LAST_RETRY: Duration = Duration::from_secs(15);
 
 pub type SharedBuffer = Arc<Mutex<AudioBuffer>>;
 
+type SharedSong = Arc<Mutex<Option<Song>>>;
+
 pub struct StationStream {
     buffer: SharedBuffer,
+    song: SharedSong,
     stop: Arc<AtomicBool>,
     worker: Thread,
 }
@@ -28,14 +32,25 @@ impl StationStream {
     pub fn start(station: StationConfig, log: Sender<String>) -> Self {
         let buffer = SharedBuffer::default();
         let stop = Arc::new(AtomicBool::new(false));
-        let listener =
-            Listener { station, log, buffer: Arc::clone(&buffer), stop: Arc::clone(&stop) };
+        let song = SharedSong::default();
+        let listener = Listener {
+            station,
+            log,
+            buffer: Arc::clone(&buffer),
+            song: Arc::clone(&song),
+            stop: Arc::clone(&stop),
+        };
         let worker = thread::spawn(move || listener.run()).thread().clone();
-        Self { buffer, stop, worker }
+        Self { buffer, song, stop, worker }
     }
 
     pub fn buffer(&self) -> SharedBuffer {
         Arc::clone(&self.buffer)
+    }
+
+    /// The song playing now, if the station says.
+    pub fn song(&self) -> Option<Song> {
+        self.song.lock().unwrap().clone()
     }
 }
 
@@ -50,6 +65,7 @@ struct Listener {
     station: StationConfig,
     log: Sender<String>,
     buffer: SharedBuffer,
+    song: SharedSong,
     stop: Arc<AtomicBool>,
 }
 
@@ -60,6 +76,7 @@ impl Listener {
         while !self.stopped() {
             let mut heard = false;
             let problem = self.listen(&mut heard);
+            *self.song.lock().unwrap() = None;
             if heard {
                 retry = FIRST_RETRY;
                 last_problem = None;
@@ -99,6 +116,7 @@ impl Listener {
             }
             if let Some(title) = audio.take_title() {
                 self.say(&format!("now playing {title}"));
+                *self.song.lock().unwrap() = Song::from_stream(&title, &self.station.name);
             }
         }
         String::new()

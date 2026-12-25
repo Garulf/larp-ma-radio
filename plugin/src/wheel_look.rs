@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a station looks like on the radio wheel: its name and its picture.
 
+use crate::now_playing::set_text;
 use crate::plugin::log;
 use larp_ma_radio::artwork::{self, Slot};
 use larp_ma_radio::config::StationConfig;
 use larp_ma_radio::registry::NewStation;
 use larp_ma_radio::tiles::Tile;
-use std::ffi::CString;
 use std::path::Path;
 use vicehook::sys;
 
@@ -14,7 +14,7 @@ use vicehook::sys;
 /// Call it before the game reads the pictures, which it does once.
 pub fn prepare(folder: &Path, stations: &[StationConfig], keys: &[NewStation]) -> Vec<Tile> {
     for (station, key) in stations.iter().zip(keys) {
-        if !set_name(key.key, &station.name) {
+        if !set_text(key.key, &station.name) {
             log(&format!("{}: the name can't be shown", station.name));
         }
     }
@@ -32,12 +32,6 @@ pub fn prepare(folder: &Path, stations: &[StationConfig], keys: &[NewStation]) -
             }
         })
         .collect()
-}
-
-fn set_name(label: u32, name: &str) -> bool {
-    let Ok(text) = CString::new(name) else { return false };
-    // SAFETY: ViceHook copies the text, which ends in a zero.
-    unsafe { sys::textLabelSet(label, text.as_ptr()) != 0 }
 }
 
 fn set_picture(folder: &Path, station: &StationConfig, slot: &Slot) -> Result<(), String> {

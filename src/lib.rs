@@ -13,5 +13,6 @@ pub mod player;
 pub mod registry;
 pub mod scene;
 pub mod signatures;
+pub mod song;
 pub mod station_stream;
 pub mod tiles;

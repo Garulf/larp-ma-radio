@@ -76,6 +76,11 @@ impl LiveGame {
         AUDIO::GET_NUM_UNLOCKED_RADIO_STATIONS()
     }
 
+    /// The car the player is in or was last in.
+    pub fn car(&self) -> Option<Entity> {
+        self.last_car
+    }
+
     pub fn settings(&self) -> Settings {
         Settings { base: self.base }
     }
