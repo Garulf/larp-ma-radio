@@ -175,3 +175,31 @@ fn anything_unexpected_leaves_the_page_alone() {
     assert_eq!(refusal(&mut memory, MODULE, 5), Refusal::NoRoom);
     assert_eq!(memory.objects, before);
 }
+
+#[test]
+fn free_memory_is_found_in_whichever_block_has_enough() {
+    let thread = 0x1000;
+    let scripts = 0x10_0000;
+    let (small, large) = (0x20_0000, 0x20_1000);
+    let mut words = std::collections::HashMap::from([
+        (thread + 0x1470, scripts),
+        (scripts + 0x3a18, 0),
+        (scripts + 0x50, 0x90_0000),
+        (scripts + 0xf0, small),
+        (small, large),
+        (small + 0x10, 0x80_0000),
+        (small + 0x18, 0x80_0100),
+        (large, 0),
+        (large + 0x10, 0x81_0000),
+        (large + 0x18, 0x81_4000),
+    ]);
+    let fits = |words: &std::collections::HashMap<u64, u64>, bytes| {
+        has_free_block(|address| words.get(&address).copied(), thread, bytes)
+    };
+    assert!(fits(&words, 0x100));
+    assert!(fits(&words, 0x4000));
+    assert!(!fits(&words, 0x4001));
+    words.insert(scripts + 0x3a18, 1);
+    assert!(!fits(&words, 0x100), "new objects go somewhere else");
+    assert!(!has_free_block(|_| None, thread, 1));
+}

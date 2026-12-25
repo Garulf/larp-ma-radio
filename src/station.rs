@@ -56,6 +56,15 @@ pub fn playlist_stations(
         .collect())
 }
 
+/// The station that plays the server's favorite podcasts.
+pub fn podcast_station(server: Server, broadcast: StreamUrl) -> Result<Station, String> {
+    let shows = server.podcasts()?;
+    if shows.is_empty() {
+        return Err("Music Assistant has no favorite podcast with episodes".to_owned());
+    }
+    Ok(Station::podcasts(Jukebox::new(server, broadcast), Arc::new(Tape::new(shows))))
+}
+
 impl Station {
     pub fn from_playlist(
         playlist: Playlist,
@@ -75,7 +84,7 @@ impl Station {
     }
 
     /// The tape, if this station plays one.
-    pub fn tape(&self) -> Option<&Tape> {
+    pub fn tape(&self) -> Option<&Arc<Tape>> {
         match &self.source {
             Source::Podcasts(_, tape) => Some(tape),
             _ => None,

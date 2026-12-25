@@ -115,6 +115,36 @@ fn size_of_all(entries: &[Entry], count: u32) -> usize {
     0x100 + rows * 8 + entries.len() * PER_SHOW + episodes * PER_EPISODE
 }
 
+/// Whether so many bytes fit into one of the free blocks from which the game's scripts get their
+/// memory. `thread` is what the game keeps for the thread that runs them.
+pub fn has_free_block(read: impl Fn(u64) -> Option<u64>, thread: u64, bytes: usize) -> bool {
+    const SCRIPTS: u64 = 0x1470;
+    const MAKES_ALL_ELSEWHERE: u64 = 0x3a18;
+    const YOUNG: u64 = 0x40;
+    const LIMIT: u64 = 0x10;
+    const FIRST_BLOCK: u64 = 0xb0;
+    const FREE: u64 = 0x10;
+    const END: u64 = 0x18;
+    const MOST_BLOCKS: usize = 64;
+    let search = || {
+        let scripts = read(thread + SCRIPTS)?;
+        if read(scripts + MAKES_ALL_ELSEWHERE)? & 0xff != 0 {
+            return None;
+        }
+        let limit = read(scripts + YOUNG + LIMIT)?;
+        let mut block = read(scripts + YOUNG + FIRST_BLOCK)?;
+        for _ in 0..MOST_BLOCKS {
+            let (free, end) = (read(block + FREE)?, read(block + END)?);
+            if free < limit && end.saturating_sub(free) >= bytes as u64 {
+                return Some(());
+            }
+            block = read(block)?;
+        }
+        None
+    };
+    search().is_some()
+}
+
 struct Maker<'a> {
     memory: &'a mut dyn ScriptMemory,
     module: u64,

@@ -23,14 +23,40 @@ pub const APP_MANAGER_POINTER: u64 = 0x999_abd8;
 pub const APP_STATE_GETTER: u64 = 0x4df_8430;
 pub const RADIO_VOLUME: u64 = 0x9f1_5e98;
 pub const MASTER_VOLUME: u64 = 0x9f1_5eac;
-pub const SONG_QUERY: u64 = 0x4c0_bbd0;
-pub const ARTIST_QUERY: u64 = 0x4c0_bd00;
-/// Both queries start with the same code. They are checked as they are hooked, since the stations
-/// play without them.
-pub const QUERY_START: [u8; 17] = [
-    0x56, 0x48, 0x83, 0xec, 0x50, 0x48, 0x8b, 0x01, 0x48, 0x8b, 0x49, 0x08, 0x48, 0x89, 0x44, 0x24,
-    0x28,
-];
+/// A function of the game's and the code it starts with.
+#[derive(Clone, Copy)]
+pub struct Function {
+    pub place: u64,
+    pub start: [u8; 16],
+}
+
+const fn function(place: u64, start: u128) -> Function {
+    Function { place, start: start.to_be_bytes() }
+}
+
+/// These are checked as they are used, since the stations play without them. First the song and the
+/// artist under a station's name.
+pub const SONG_QUERY: Function = function(0x4c0_bbd0, 0x5648_83ec_5048_8b01_488b_4908_4889_4424);
+pub const ARTIST_QUERY: Function = function(0x4c0_bd00, 0x5648_83ec_5048_8b01_488b_4908_4889_4424);
+/// The rest is for podcasts.
+/// The first two are the game's side of its scripts: making an object and finding a method.
+pub const NEW_OBJECT: Function = function(0x7c_d470, 0x5657_5348_83ec_3048_8d5c_2428_4889_ce48);
+pub const FIND_METHOD: Function = function(0x53f_3510, 0x4157_4156_4154_5657_5553_4883_ec20_4c8b);
+pub const NEW_ARRAY: Function = function(0x51a_42f0, 0x4156_5657_5348_83ec_488b_416c_89d6_4889);
+/// Takes the next free piece of the scripts' memory, whose free blocks `podcast_page` measures.
+pub const TAKE_MEMORY: Function = function(0x4f6_7510, 0x4157_4156_4155_4154_5657_5348_83ec_308b);
+/// The rest are called by the scripts themselves, each with a pointer to a `Call`.
+pub const SWITCH_RADIO: Function = function(0x4bf_73e0, 0x5648_83ec_4083_7910_0048_89ce_0f88_9e00);
+pub const TUNE_RADIO: Function = function(0x4bf_8a80, 0x5657_4883_ec38_8379_1000_4889_ce78_3f48);
+pub const STATION_OF_RADIO: Function =
+    function(0x4bf_40d0, 0x5657_5348_83ec_4083_7910_0048_89ce_784e);
+pub const PLAY_EPISODE: Function = function(0x4bf_0ed0, 0x5657_4883_ec28_8379_1000_4889_ce78_3a48);
+pub const IS_MISSING: Function = function(0x4bf_66f0, 0x5657_4883_ec28_8379_1000_4889_ce78_3448);
+pub const CURRENT_TRACK: Function = function(0x4bf_3d20, 0x5657_5348_83ec_3083_7910_0048_89ce_7843);
+pub const TRACK_LENGTH: Function = function(0x4bf_3cc0, 0x5657_4883_ec28_8379_1000_4889_ce78_3a48);
+pub const TRACK_POSITION: Function =
+    function(0x4bf_3df0, 0x5657_4883_ec28_8379_1000_4889_ce78_3a48);
+pub const GO_TO: Function = function(0x4bf_97b0, 0x5657_4883_ec28_8379_1000_4889_ce78_3648);
 const STATION_APPEND: u64 = 0x198_43c9;
 const UNLOCKED_QUERY: u64 = 0x4c0_8390;
 const STATION_LOOKUP: u64 = 0x533_5960;

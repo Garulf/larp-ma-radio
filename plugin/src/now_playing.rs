@@ -2,10 +2,10 @@
 //! The song and artist under a station's name. The game asks for the two texts of the radio in a
 //! car, in the player's ears or in an object, and for one on our station it gets ours.
 
-use larp_ma_radio::signatures::{ARTIST_QUERY, QUERY_START, SONG_QUERY};
+use crate::hook::Original;
+use larp_ma_radio::signatures::{ARTIST_QUERY, SONG_QUERY};
 use larp_ma_radio::song::{Song, SongLabels};
 use std::ffi::{CString, c_void};
-use std::sync::atomic::{AtomicPtr, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use vicehook::{Entity, sys};
 use windows_sys::Win32::Foundation::HMODULE;
@@ -22,8 +22,8 @@ struct Shown {
 }
 
 static SHOWN: Mutex<Shown> = Mutex::new(Shown { radios: Vec::new(), title: 0, artist: 0 });
-static GAME_SONG: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-static GAME_ARTIST: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+static GAME_SONG: Original = Original::new();
+static GAME_ARTIST: Original = Original::new();
 
 pub struct NowPlaying {
     labels: SongLabels,
@@ -33,8 +33,11 @@ pub struct NowPlaying {
 impl NowPlaying {
     /// Puts our answers in front of the game's own, if the game's code is as expected.
     pub fn attach(module: HMODULE) -> Option<Self> {
-        let hooked = hook(module, SONG_QUERY, answer_song, &GAME_SONG)
-            && hook(module, ARTIST_QUERY, answer_artist, &GAME_ARTIST);
+        // SAFETY: both of ours take and give what `Query` says, as the game's do.
+        let hooked = unsafe {
+            GAME_SONG.hook(module, SONG_QUERY, answer_song as *const c_void)
+                && GAME_ARTIST.hook(module, ARTIST_QUERY, answer_artist as *const c_void)
+        };
         hooked.then(|| Self { labels: SongLabels::new(FIRST_LABEL), current: None })
     }
 
@@ -74,21 +77,6 @@ pub fn set_text(label: u32, text: &str) -> bool {
     unsafe { sys::textLabelSet(label, text.as_ptr()) != 0 }
 }
 
-fn hook(module: HMODULE, place: u64, answer: Query, original: &'static AtomicPtr<c_void>) -> bool {
-    // SAFETY: ViceHook only hooks code that starts as expected, which takes what `Query` says, and
-    // `original` lives as long as the hook.
-    unsafe {
-        sys::hookInstall(
-            module.cast(),
-            sys::getGameBase().byte_add(place as usize),
-            answer as *mut c_void,
-            original.as_ptr(),
-            QUERY_START.as_ptr().cast(),
-            QUERY_START.len() as i32,
-        ) != 0
-    }
-}
-
 unsafe extern "system" fn answer_song(radio: *const [u64; 2]) -> u32 {
     // SAFETY: the arguments are the game's own.
     unsafe { answer(radio, |shown| shown.title, &GAME_SONG) }
@@ -101,11 +89,7 @@ unsafe extern "system" fn answer_artist(radio: *const [u64; 2]) -> u32 {
 
 /// # Safety
 /// `radio` must be what the game passed to the query that `original` holds.
-unsafe fn answer(
-    radio: *const [u64; 2],
-    ours: impl Fn(&Shown) -> u32,
-    original: &AtomicPtr<c_void>,
-) -> u32 {
+unsafe fn answer(radio: *const [u64; 2], ours: impl Fn(&Shown) -> u32, original: &Original) -> u32 {
     // SAFETY: a radio that is not null points at a handle, which the game's own code reads too.
     if let Some(radio) = unsafe { radio.as_ref() } {
         let shown = shown();
@@ -114,10 +98,7 @@ unsafe fn answer(
             return label;
         }
     }
-    let original = original.load(Ordering::Acquire);
-    if original.is_null() {
-        return 0;
-    }
+    let Some(original) = original.get() else { return 0 };
     // SAFETY: ViceHook set it to call the game's code as it was, with the game's own argument.
     unsafe { std::mem::transmute::<*mut c_void, Query>(original)(radio) }
 }

@@ -94,8 +94,8 @@ impl LiveGame {
         Settings { base: self.base }
     }
 
-    /// What the car radio code needs to know. `station_of` finds our station from its key, out of
-    /// `ours`, which are the last on the wheel.
+    /// What the car radio code needs to know. `station_of` finds our station from its key. `ours` is
+    /// how many are on the wheel, where they are the last.
     pub fn look(
         &mut self,
         station_of: impl Fn(u32) -> Option<usize>,
@@ -337,7 +337,7 @@ fn read_pointer(address: u64) -> Option<u64> {
     read_array(address).map(u64::from_le_bytes).filter(|pointer| *pointer != 0)
 }
 
-fn read_memory(address: u64, out: &mut [u8]) -> bool {
+pub fn read_memory(address: u64, out: &mut [u8]) -> bool {
     let mut done = 0;
     // SAFETY: the kernel checks the source range; `out` is valid for its length.
     let ok = unsafe {

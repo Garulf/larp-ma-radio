@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::live_game::{LiveGame, Settings};
 use crate::now_playing::NowPlaying;
-use crate::wheel_look;
+use crate::{podcast_calls, podcast_list, wheel_look};
 use larp_ma_radio::artwork;
 use larp_ma_radio::config::{self, MAX_STATIONS, StationList, TOKEN_FILE};
 use larp_ma_radio::music_assistant::Server;
 use larp_ma_radio::output;
 use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
 use larp_ma_radio::registry::{NewStation, Outcome, Registry};
-use larp_ma_radio::station::{Station, playlist_stations};
+use larp_ma_radio::station::{Station, playlist_stations, podcast_station};
 use larp_ma_radio::tiles::{Tile, Wheel};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -23,11 +23,12 @@ use windows_sys::Win32::System::LibraryLoader::{
 
 const STATION_LIST: &str = "larp-ma-radio.txt";
 const FIRST_KEY: u32 = 0x4d41_5231;
+const PODCAST_KEY: u32 = 0x4d41_504f;
 const LOOK_INTERVAL_MS: u32 = 50;
 const LOOKS_PER_TABLE_CHECK: u32 = 5;
 const PLAYER_INTERVAL: Duration = Duration::from_millis(50);
 /// The names and pictures must be in place before the game loads its own.
-const PATIENCE_FOR_PLAYLISTS: Duration = Duration::from_secs(8);
+const PATIENCE_FOR_SERVER: Duration = Duration::from_secs(8);
 
 vicehook::plugin!(run);
 
@@ -39,8 +40,8 @@ fn run() {
     let Some((module, folder)) = own_module() else {
         return log("the mod's folder is unknown; nothing was changed");
     };
-    let stations = match read_stations(&folder) {
-        Ok(stations) if !stations.is_empty() => stations,
+    let Lineup { mut stations, podcasts } = match read_lineup(&folder) {
+        Ok(lineup) if !lineup.stations.is_empty() || lineup.podcasts.is_some() => lineup,
         Ok(_) => return log(&format!("{STATION_LIST} has no usable station; nothing was changed")),
         Err(problem) => return log(&format!("{problem}; nothing was changed")),
     };
@@ -54,14 +55,33 @@ fn run() {
     let keys: Vec<NewStation> =
         (FIRST_KEY..).take(stations.len()).map(|key| NewStation { key }).collect();
     let tiles = wheel_look::prepare(&folder, &stations, &keys);
+    let hidden = podcasts.as_ref().map(|_| NewStation { key: PODCAST_KEY });
+    let tape = podcasts.as_ref().and_then(Station::tape).cloned();
+    let entries = tape.as_ref().map(|tape| wheel_look::prepare_podcasts(&folder, tape.shows()));
+    stations.extend(podcasts);
     let deck = SharedDeck::default();
-    let messages =
-        start_playback(stations, scenes.clone(), SharedDeck::clone(&deck), game.settings());
+    let (say, messages) = channel();
+    start_playback(
+        stations,
+        scenes.clone(),
+        SharedDeck::clone(&deck),
+        game.settings(),
+        Sender::clone(&say),
+    );
     let mut now_playing = NowPlaying::attach(module);
     if now_playing.is_none() {
         log("song titles can't be shown: the game's code differs");
     }
-    let mut watcher = TableWatcher { tiles, ..TableWatcher::default() };
+    if let Some((tape, entries)) = tape.zip(entries) {
+        log(&format!("adding {} podcast(s)", entries.len()));
+        let ready = podcast_calls::attach(module, tape, PODCAST_KEY)
+            && podcast_list::attach(module, entries, say);
+        if !ready {
+            log("podcasts can't be shown: the game's code differs");
+        }
+    }
+    let registry = Registry::hiding(hidden);
+    let mut watcher = TableWatcher { registry, tiles, ..TableWatcher::default() };
     for look in 0u32.. {
         messages.try_iter().for_each(|message| log(&message));
         if look % LOOKS_PER_TABLE_CHECK == 0
@@ -70,7 +90,8 @@ fn run() {
             return log(&format!("stopped: {refusal}"));
         }
         if watcher.ready() {
-            let station_of = |key| keys.iter().position(|station| station.key == key);
+            let station_of =
+                |key| keys.iter().chain(&hidden).position(|station| station.key == key);
             if let Some(scene) = game.look(station_of, keys.len()) {
                 scenes.post(Instant::now(), scene);
                 let playing = deck.lock().unwrap().song.clone();
@@ -123,19 +144,18 @@ impl TableWatcher {
     }
 }
 
-/// Starts the threads that stream, mix and play. What they have to say comes back as messages,
-/// because only the script may write to the log.
+/// Starts the threads that stream, mix and play. What they have to say goes to `log`, because only
+/// the script may write to the log itself.
 fn start_playback(
     stations: Vec<Station>,
     scenes: SceneBoard,
     deck: SharedDeck,
     settings: Settings,
-) -> Receiver<String> {
-    let (log, messages) = channel();
+    log: Sender<String>,
+) {
     let player = Player::new(stations, scenes, SharedDeck::clone(&deck), Sender::clone(&log));
     std::thread::spawn(move || follow_game(player, settings));
     std::thread::spawn(move || output::run(deck, log));
-    messages
 }
 
 fn follow_game(mut player: Player, settings: Settings) {
@@ -145,40 +165,89 @@ fn follow_game(mut player: Player, settings: Settings) {
     }
 }
 
-/// The stations in the player's list, and then the playlists.
-fn read_stations(folder: &Path) -> Result<Vec<Station>, String> {
+struct Lineup {
+    /// Those in the player's list, and then the playlists.
+    stations: Vec<Station>,
+    /// The station that plays them, which is not on the wheel.
+    podcasts: Option<Station>,
+}
+
+fn read_lineup(folder: &Path) -> Result<Lineup, String> {
     let mut list = read_station_list(folder)?;
     let mut stations: Vec<Station> = list.stations.drain(..).map(Into::into).collect();
-    match find_playlists(folder, list, artwork::SLOTS.len().saturating_sub(stations.len())) {
-        Ok(playlists) => stations.extend(playlists),
-        Err(problem) => log(&format!("no playlists: {problem}")),
+    let mut podcasts = None;
+    match find_server(folder, &mut list) {
+        Ok(Some(server)) => {
+            let covers = artwork::SLOTS.len().saturating_sub(stations.len());
+            let answers = ask(server, list, covers);
+            stations.extend(answers.playlists.into_iter().flatten());
+            podcasts = answers.podcasts;
+        }
+        Ok(None) => {}
+        Err(problem) => log(&format!("no playlists or podcasts: {problem}")),
     }
     if stations.len() > MAX_STATIONS {
         log(&format!("only the first {MAX_STATIONS} stations and playlists are used"));
         stations.truncate(MAX_STATIONS);
     }
-    Ok(stations)
+    Ok(Lineup { stations, podcasts })
 }
 
-fn find_playlists(folder: &Path, list: StationList, covers: usize) -> Result<Vec<Station>, String> {
-    let address = match (list.server, list.playlists.is_empty()) {
-        (Some(address), false) => address,
-        (None, true) => return Ok(Vec::new()),
-        _ => return Err(format!("{STATION_LIST} needs both @server and @playlists")),
+/// Music Assistant, if the list says to use it.
+fn find_server(folder: &Path, list: &mut StationList) -> Result<Option<Server>, String> {
+    let wanted = !list.playlists.is_empty() || list.podcasts.is_some();
+    let address = match (list.server.take(), wanted) {
+        (Some(address), true) => address,
+        (None, false) => return Ok(None),
+        _ => return Err(format!("{STATION_LIST} needs @server and also @playlists or @podcasts")),
     };
     let token = std::fs::read_to_string(folder.join(TOKEN_FILE))
         .map_err(|error| format!("{TOKEN_FILE}: {error}"))?;
-    let server = Server::new(address, &token)?;
-    let (answer, answers) = channel();
-    std::thread::spawn(move || answer.send(playlist_stations(&server, &list.playlists, covers)));
-    let start = Instant::now();
-    while start.elapsed() < PATIENCE_FOR_PLAYLISTS {
-        if let Ok(answer) = answers.try_recv() {
-            return answer;
-        }
-        vicehook::wait(LOOK_INTERVAL_MS);
+    Ok(Some(Server::new(address, &token)?))
+}
+
+struct Answers {
+    playlists: Option<Vec<Station>>,
+    podcasts: Option<Station>,
+}
+
+/// Asks for both at once, and waits so long that the game still starts in good time.
+fn ask(server: Server, list: StationList, covers: usize) -> Answers {
+    let deadline = Instant::now() + PATIENCE_FOR_SERVER;
+    let StationList { playlists, podcasts, .. } = list;
+    let podcasts = podcasts.map(|broadcast| {
+        let server = server.clone();
+        in_background(move || podcast_station(server, broadcast))
+    });
+    let playlists = (!playlists.is_empty())
+        .then(|| in_background(move || playlist_stations(&server, &playlists, covers)));
+    Answers {
+        playlists: playlists.and_then(|answer| wait_for("playlists", answer, deadline)),
+        podcasts: podcasts.and_then(|answer| wait_for("podcasts", answer, deadline)),
     }
-    Err("Music Assistant takes too long to answer".to_owned())
+}
+
+type Answer<T> = Result<T, String>;
+
+fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> Answer<T> + Send + 'static,
+) -> Receiver<Answer<T>> {
+    let (sender, receiver) = channel();
+    std::thread::spawn(move || sender.send(work()));
+    receiver
+}
+
+fn wait_for<T>(what: &str, answer: Receiver<Answer<T>>, deadline: Instant) -> Option<T> {
+    let problem = loop {
+        match answer.try_recv() {
+            Ok(Ok(result)) => return Some(result),
+            Ok(Err(problem)) => break problem,
+            Err(_) if Instant::now() < deadline => vicehook::wait(LOOK_INTERVAL_MS),
+            Err(_) => break "Music Assistant takes too long to answer".to_owned(),
+        }
+    };
+    log(&format!("no {what}: {problem}"));
+    None
 }
 
 fn read_station_list(folder: &Path) -> Result<StationList, String> {
