@@ -89,6 +89,9 @@ fn run() {
         }
         if watcher.ready() {
             let episode_is_on = tape.as_ref().is_some_and(|tape| tape.on().is_some());
+            if episode_is_on {
+                podcast_calls::end_the_games_episode();
+            }
             let station_of = |key| match key {
                 podcasts::STATION => episode_is_on.then_some(keys.len()),
                 _ => keys.iter().position(|station| station.key == key),

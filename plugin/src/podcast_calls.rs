@@ -56,6 +56,31 @@ pub fn attach(module: HMODULE, tape: Arc<Tape>) -> bool {
     hooked && TAPE.set(tape).is_ok()
 }
 
+/// Ends the game's own episode, which would go on under ours: only another one of the game's would
+/// take its place.
+pub fn end_the_games_episode() {
+    const NEARLY: f32 = 0.05;
+    if ask(&TRACK, &[STATION]) != 0 {
+        let length = f32::from_bits(ask(&LENGTH, &[STATION]));
+        ask(&JUMP, &[STATION, (length - NEARLY).max(0.0).to_bits()]);
+    }
+}
+
+/// The game's own answer, as a script would get it.
+fn ask(original: &Original, arguments: &[u32]) -> u32 {
+    let arguments: Vec<u64> = arguments.iter().map(|bits| u64::from(*bits)).collect();
+    let mut answer = 0;
+    let argument_count = arguments.len() as i32;
+    let call = Call {
+        arguments: arguments.as_ptr(),
+        answers: &mut answer,
+        argument_count,
+        answer_count: 1,
+    };
+    call.hand_on(original);
+    answer as u32
+}
+
 impl Call {
     /// The arguments' bits, unless this is not a real call.
     fn arguments<const N: usize>(&self) -> Option<[u64; N]> {
