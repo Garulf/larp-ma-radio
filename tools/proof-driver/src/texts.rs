@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicPtr, Ordering};
 use vicehook::sys;
 use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 
+/// The part of the lookup that takes a label, since ViceHook has the lookup itself hooked.
+const LABEL_LOOKUP: u64 = 0x375_82f0;
 const SECONDS: u32 = 4;
 const CALLERS: usize = 10;
 
@@ -70,14 +72,10 @@ pub fn note() {
 }
 
 fn hook() -> bool {
-    // SAFETY: ViceHook names the function and checks its bytes, which are read from it here, and
-    // the detour hands on every register argument.
+    // SAFETY: the place is a function of the only game build this runs on, and the detour hands on
+    // every register argument.
     unsafe {
-        let lookup = sys::gameFn(c"text.label.lookup".as_ptr());
-        if lookup.is_null() {
-            return false;
-        }
-        log(&format!("text lookup at {:#x}", lookup as u64 - sys::getGameBase() as u64));
+        let lookup = sys::getGameBase().byte_add(LABEL_LOOKUP as usize);
         let start = *lookup.cast::<[u8; 16]>();
         let id = sys::hookInstall(
             radios::own_module().cast(),

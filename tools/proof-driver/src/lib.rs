@@ -9,7 +9,7 @@
 //! `stations` lists the station table, `pace` shows whether the game is slowed down,
 //! `peek <address> <bytes>` shows memory, where an address may start with `manager+`, and
 //! `find <"text" or hex digits>` searches it. `texts` notes the game texts asked for in the next
-//! seconds and by which code.
+//! seconds and by which code, and `reload` loads the plugins again.
 #![cfg(windows)]
 
 use vicehook::natives::{AUDIO, ENTITY, MISC, PATHFIND, PED, PLAYER, TASK, VEHICLE};
@@ -82,6 +82,8 @@ fn run() {
                 "stations" => log_stations().unwrap_or_else(|| log("the stations are unreadable")),
                 "pace" => log_pace(),
                 "texts" => texts::note(),
+                // SAFETY: a plain request to ViceHook, which reloads once the scripts have paused.
+                "reload" => unsafe { sys::requestPluginReload() },
                 find if find.starts_with("find ") => memory::find(find[5..].trim()),
                 peek if peek.starts_with("peek ") => {
                     peek_at(peek[5..].trim()).unwrap_or_else(|| log("unreadable"));
