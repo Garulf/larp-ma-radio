@@ -2,15 +2,41 @@
 //! Searches the memory the game writes to, on a thread of its own so that the game goes on.
 
 use crate::log;
-use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows_sys::Win32::System::Memory::*;
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
 
 const PIECE: usize = 1 << 24;
 const MOST_SHOWN: usize = 60;
 
+/// A page of zeroes that is never freed.
+pub fn allocate() -> u64 {
+    Box::leak(Box::new([0u128; 256])).as_ptr() as u64
+}
+
+pub fn poke(request: &str) -> Option<()> {
+    let (place, words) = request.split_once(' ')?;
+    let address = u64::from_str_radix(place.trim_start_matches("0x"), 16).ok()?;
+    let words = words.split_whitespace().map(|word| u32::from_str_radix(word, 16));
+    let bytes: Vec<u8> =
+        words.collect::<Result<Vec<_>, _>>().ok()?.into_iter().flat_map(u32::to_le_bytes).collect();
+    let mut written = 0;
+    // SAFETY: the call checks the target range itself, and `bytes` holds that many.
+    let done = unsafe {
+        WriteProcessMemory(
+            GetCurrentProcess(),
+            address as *const _,
+            bytes.as_ptr().cast(),
+            bytes.len(),
+            &mut written,
+        )
+    };
+    (done != 0 && written == bytes.len()).then_some(())
+}
+
 /// `what` is a text in quotes, or hexadecimal: 8 digits for a hash and 16 for an address.
-pub fn find(what: &str) {
+/// `within` is the range of addresses to search.
+pub fn find(what: &str, within: std::ops::Range<usize>) {
     let Some(needle) = needle(what) else { return log("nothing to find") };
     let what = what.to_owned();
     std::thread::spawn(move || {
@@ -18,7 +44,11 @@ pub fn find(what: &str) {
         let mut found = Vec::new();
         let mut searched = 0;
         let mut piece = vec![0; PIECE];
-        for (address, size) in written_regions() {
+        let regions = written_regions().into_iter().filter_map(|(start, size)| {
+            let (from, to) = (start.max(within.start), (start + size).min(within.end));
+            (from < to).then(|| (from, to - from))
+        });
+        for (address, size) in regions {
             searched += size;
             for at in (address..address + size).step_by(PIECE - needle.len()) {
                 let length = PIECE.min(address + size - at);

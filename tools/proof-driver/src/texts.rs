@@ -96,3 +96,11 @@ fn text_of(label: u32) -> String {
     let length = (length.max(0) as usize).min(text.len() - 1);
     String::from_utf8_lossy(&text[..length]).into_owned()
 }
+
+pub fn set(request: &str) -> Option<()> {
+    let (label, text) = request.split_once(' ')?;
+    let label = u32::from_str_radix(label, 16).ok()?;
+    let text = std::ffi::CString::new(text).ok()?;
+    // SAFETY: ViceHook copies the text, which ends in a zero.
+    (unsafe { sys::textLabelSet(label, text.as_ptr()) } != 0).then_some(())
+}

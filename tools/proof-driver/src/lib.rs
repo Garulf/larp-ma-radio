@@ -8,8 +8,12 @@
 //! player's own, `off <metres>` stands so far from the last `spawn`, and `listen` and `asked` show whose radio the game's scripts look at.
 //! `stations` lists the station table, `pace` shows whether the game is slowed down,
 //! `peek <address> <bytes>` shows memory, where an address may start with `manager+`, and
-//! `find <"text" or hex digits>` searches it. `texts` notes the game texts asked for in the next
+//! `find <"text" or hex digits>` searches it,
+//! and `seek <from> <to>` before those only that part of it. `texts` notes the game texts asked for in the next
 //! seconds and by which code, and `reload` loads the plugins again.
+//! `alloc` makes room for new data, `poke <address> <hex groups of 8>` writes it and
+//! `label <hash> <text>` gives a label its text. `watch <address> <w or rw>` notes which code
+//! touches it in the next seconds.
 #![cfg(windows)]
 
 use vicehook::natives::{AUDIO, ENTITY, MISC, PATHFIND, PED, PLAYER, TASK, VEHICLE};
@@ -31,6 +35,7 @@ const STATION_DESCRIPTOR: u64 = 0x360;
 mod memory;
 mod radios;
 mod texts;
+mod watch;
 
 vicehook::plugin!(run);
 
@@ -84,7 +89,25 @@ fn run() {
                 "texts" => texts::note(),
                 // SAFETY: a plain request to ViceHook, which reloads once the scripts have paused.
                 "reload" => unsafe { sys::requestPluginReload() },
-                find if find.starts_with("find ") => memory::find(find[5..].trim()),
+                watch if watch.starts_with("watch ") => watch::watch(watch[6..].trim()),
+                "alloc" => log(&format!("allocated {:#x}", memory::allocate())),
+                poke if poke.starts_with("poke ") => {
+                    let done = memory::poke(poke[5..].trim()).is_some();
+                    log(&format!("poked: {done}"));
+                }
+                label if label.starts_with("label ") => {
+                    let done = texts::set(label[6..].trim()).is_some();
+                    log(&format!("label set: {done}"));
+                }
+                find if find.starts_with("find ") => memory::find(find[5..].trim(), 0..usize::MAX),
+                seek if seek.starts_with("seek ") => {
+                    let mut parts = seek[5..].splitn(3, ' ');
+                    let mut bound = || usize::from_str_radix(parts.next()?, 16).ok();
+                    match (bound(), bound(), parts.next()) {
+                        (Some(from), Some(to), Some(what)) => memory::find(what, from..to),
+                        _ => log("seek what?"),
+                    }
+                }
                 peek if peek.starts_with("peek ") => {
                     peek_at(peek[5..].trim()).unwrap_or_else(|| log("unreadable"));
                 }
