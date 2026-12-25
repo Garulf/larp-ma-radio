@@ -87,7 +87,7 @@ fn library(_: &str, args: &Value) -> Result<Value, (u16, Value)> {
 
 #[test]
 fn favorites_come_first_and_smart_playlists_are_always_in() {
-    let playlists = FakeServer::new(library).server.playlists().unwrap();
+    let playlists = FakeServer::new(library).server.playlists(&[]).unwrap();
     let names: Vec<_> = playlists.iter().map(|playlist| playlist.name.as_str()).collect();
     assert_eq!(names, ["Bass", "Liked", "Void"]);
     assert_eq!(playlists[2].uri, "library://playlist/58");
@@ -95,17 +95,26 @@ fn favorites_come_first_and_smart_playlists_are_always_in() {
 }
 
 #[test]
+fn chosen_playlists_are_the_only_ones_and_keep_their_order() {
+    let fake = FakeServer::new(library);
+    let chosen = [58, 999, 4].map(|id| format!("library://playlist/{id}"));
+    let playlists = fake.server.playlists(&chosen).unwrap();
+    let names: Vec<_> = playlists.iter().map(|playlist| playlist.name.as_str()).collect();
+    assert_eq!(names, ["Void", "Other"]);
+}
+
+#[test]
 fn a_playlist_without_a_cover_or_a_name_does_no_harm() {
     let bare =
         |_: &str, _: &Value| Ok(json!([{"name": "Bare", "uri": "a://b"}, {"uri": "c://d"}, 5]));
-    let playlists = FakeServer::new(bare).server.playlists().unwrap();
+    let playlists = FakeServer::new(bare).server.playlists(&[]).unwrap();
     assert_eq!(playlists, [Playlist { name: "Bare".into(), uri: "a://b".into(), cover: None }]);
 }
 
 #[test]
 fn covers_are_asked_for_by_their_own_name() {
     let fake = FakeServer::new(library);
-    let playlists = fake.server.playlists().unwrap();
+    let playlists = fake.server.playlists(&[]).unwrap();
     assert_eq!(fake.server.cover(&playlists[0]).unwrap(), b"\"picture\"");
     assert_eq!(fake.asked("/imageproxy/cover29?size=512&fmt=jpeg").len(), 1);
 }
@@ -145,9 +154,9 @@ fn refusals_give_the_reason_and_never_the_token() {
     let fake = FakeServer::new(|_, _| Err((404, json!({"details": "No such song."}))));
     let problem = fake.server.play("pl1", "a", true).unwrap_err();
     assert_eq!(problem, "Music Assistant: No such song.");
-    let problem = FakeServer::new(|_, _| Err((500, json!(1)))).server.playlists().unwrap_err();
+    let problem = FakeServer::new(|_, _| Err((500, json!(1)))).server.playlists(&[]).unwrap_err();
     assert_eq!(problem, format!("Music Assistant: {LIST}: error 500"));
-    let problem = FakeServer::new(|_, _| Err((401, json!(1)))).server.playlists().unwrap_err();
+    let problem = FakeServer::new(|_, _| Err((401, json!(1)))).server.playlists(&[]).unwrap_err();
     assert_eq!(problem, "Music Assistant refused the token");
 }
 

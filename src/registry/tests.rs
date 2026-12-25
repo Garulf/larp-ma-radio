@@ -227,6 +227,29 @@ fn rebuilt_table_gets_the_same_stations_again() {
 }
 
 #[test]
+fn many_stations_outlast_many_loaded_saves() {
+    let many: Vec<_> = (1..=32).map(|key| NewStation { key }).collect();
+    let mut game = FakeGame::new(22);
+    let mut registry = Registry::default();
+    for _ in 0..60 {
+        game.load_stock_table(22);
+        assert_eq!(registry.ensure(&mut game, &many), Ok(Outcome::Added));
+    }
+    let refused = (0..1000).find_map(|_| {
+        game.load_stock_table(22);
+        registry.ensure(&mut game, &many).err()
+    });
+    assert_eq!(refused, Some(Refusal::EngineFailed("too many stations")));
+}
+
+#[test]
+fn without_stations_the_table_is_left_alone() {
+    let mut game = FakeGame::new(22);
+    let result = Registry::default().ensure(&mut game, &[]);
+    assert_eq!((result, game.writes), (Ok(Outcome::AlreadyPresent), 0));
+}
+
+#[test]
 fn empty_table_is_not_ready() {
     let mut game = FakeGame::new(22);
     game.poke(TOTAL, &0u32.to_le_bytes());

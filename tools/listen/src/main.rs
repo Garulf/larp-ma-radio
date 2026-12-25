@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `listen <server> <token file> <key file> [step]...` is a speaker of Music Assistant that nobody
+//! `listen <settings> <token file> <key file> [step]...` is a speaker of Music Assistant that nobody
 //! hears. Each step is what the radio is tuned to, and it says when sound comes and how loud:
-//! `radio`, `off`, the start of a playlist's name, `episode` for the newest of the first podcast,
+//! `off`, the start of a playlist's name, `episode` for the newest of the first podcast,
 //! or `to=<seconds>` for a jump in it.
 
-use larp_ma_radio::http::Address;
+use larp_ma_radio::config;
 use larp_ma_radio::jukebox::Jukebox;
 use larp_ma_radio::mix::Mixer;
 use larp_ma_radio::music_assistant::Server;
@@ -27,10 +27,12 @@ const LISTENING: Duration = Duration::from_secs(4);
 
 fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    let [server, token, key_file, steps @ ..] = &arguments[..] else {
-        panic!("usage: listen <server> <token file> <key file> [step]...");
+    let [settings, token, key_file, steps @ ..] = &arguments[..] else {
+        panic!("usage: listen <settings> <token file> <key file> [step]...");
     };
-    let address: Address = server.parse().expect("the server's address");
+    let settings = std::fs::read_to_string(settings).expect("the settings");
+    let settings = config::parse(&settings);
+    let address = settings.server.expect("the server's address");
     let token = std::fs::read_to_string(token).expect("the token file");
     let server = Server::new(address.clone(), &token).expect("the token");
     let reception = Reception::default();
@@ -41,8 +43,7 @@ fn main() {
         move || speaker.run(reception, say)
     });
     let tape = Arc::new(Tape::new(server.podcasts().expect("the podcasts")));
-    let mut stations = vec![Station::speaker()];
-    stations.extend(playlist_stations(&server).expect("the playlists"));
+    let mut stations = playlist_stations(&server, &settings.playlists).expect("the playlists");
     let names: Vec<String> = stations.iter().map(|station| station.name.clone()).collect();
     println!("stations {names:?}, podcasts {}", tape.shows().len());
     let podcasts = stations.len();
@@ -58,7 +59,6 @@ fn main() {
     for step in steps {
         let station = match step.as_str() {
             "off" => None,
-            "radio" => Some(0),
             "episode" => {
                 let episode = tape.shows()[0].episodes[0].track_list;
                 tape.play(episode, Instant::now()).then_some(podcasts)

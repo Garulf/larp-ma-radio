@@ -6,7 +6,8 @@ use crate::music_assistant::{Playlist, Server};
 use crate::tape::Tape;
 use std::sync::Arc;
 
-pub const MAX_STATIONS: usize = 16;
+pub const MAX_STATIONS: usize = 32;
+const COVERS_AT_ONCE: usize = 6;
 
 pub struct Station {
     pub name: String,
@@ -15,28 +16,41 @@ pub struct Station {
 }
 
 enum Source {
-    /// Whatever plays on the speaker.
-    Speaker,
     Playlist(String),
     Podcasts(Arc<Tape>),
 }
 
-/// The server's playlists as stations.
-pub fn playlist_stations(server: &Server) -> Result<Vec<Station>, String> {
-    let playlists = server.playlists()?;
-    let with_cover = |playlist: Playlist| {
-        let cover = server.cover(&playlist);
-        Station { name: playlist.name, cover, source: Source::Playlist(playlist.uri) }
+/// The chosen playlists of the server as stations, or its favorites if none is chosen.
+pub fn playlist_stations(server: &Server, chosen: &[String]) -> Result<Vec<Station>, String> {
+    let mut playlists = server.playlists(chosen)?;
+    playlists.truncate(MAX_STATIONS);
+    let mut stations = Vec::with_capacity(playlists.len());
+    for some in playlists.chunks(COVERS_AT_ONCE) {
+        let covers: Vec<_> = std::thread::scope(|scope| {
+            let ask = |playlist| scope.spawn(move || server.cover(playlist));
+            let threads: Vec<_> = some.iter().map(ask).collect();
+            threads.into_iter().map(|thread| thread.join().ok().flatten()).collect()
+        });
+        let station = |(playlist, cover): (&Playlist, _)| Station {
+            cover,
+            ..Station::playlist(&playlist.name, &playlist.uri)
+        };
+        stations.extend(some.iter().zip(covers).map(station));
+    }
+    Ok(stations)
+}
+
+/// The chosen playlists that none of the stations plays.
+pub fn left_out<'a>(chosen: &'a [String], stations: &[Station]) -> Vec<&'a String> {
+    let is_on = |uri: &&String| {
+        let plays =
+            |station: &Station| matches!(&station.source, Source::Playlist(on) if on == *uri);
+        stations.iter().any(plays)
     };
-    Ok(playlists.into_iter().take(MAX_STATIONS - 1).map(with_cover).collect())
+    chosen.iter().filter(|uri| !is_on(uri)).collect()
 }
 
 impl Station {
-    /// The station of the speaker itself.
-    pub fn speaker() -> Self {
-        Self { name: "Radio".to_owned(), cover: None, source: Source::Speaker }
-    }
-
     pub fn playlist(name: &str, uri: &str) -> Self {
         Self { name: name.to_owned(), cover: None, source: Source::Playlist(uri.to_owned()) }
     }
@@ -57,7 +71,6 @@ impl Station {
     /// What it plays now, if anything is chosen.
     pub fn media(&self) -> Option<Media> {
         match &self.source {
-            Source::Speaker => Some(Media::Anything),
             Source::Playlist(uri) => Some(Media::Playlist(uri.clone())),
             Source::Podcasts(tape) => tape.order().map(Media::Episode),
         }

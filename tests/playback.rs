@@ -28,10 +28,10 @@ const AUDIBLE: f32 = 0.015;
 const RATE: u32 = 48000;
 
 /// The stations of most tests, by their place.
-const RADIO: usize = 0;
-const VOID: usize = 1;
-const BASS: usize = 2;
-const PODCASTS: usize = 3;
+const VOID: usize = 0;
+const BASS: usize = 1;
+const PODCASTS: usize = 2;
+const MISSING: usize = 3;
 
 const FIRST: u32 = 1;
 const SECOND: u32 = 2;
@@ -188,7 +188,6 @@ impl Car {
         let reception = server.reception.clone();
         let tape = Arc::new(Tape::new(vec![show()]));
         let stations = vec![
-            Station::speaker(),
             Station::playlist("Void", "void"),
             Station::playlist("Bass", "bass"),
             Station::podcasts(Arc::clone(&tape)),
@@ -311,24 +310,18 @@ fn a_playlist_that_was_left_goes_on_where_it_was() {
 }
 
 #[test]
-fn the_speakers_own_station_plays_what_music_assistant_plays() {
-    let mut car = Car::on(RADIO);
+fn what_the_player_puts_on_is_heard_and_is_theirs_to_stop() {
+    let mut car = Car::on(VOID);
+    car.wait_until_heard();
+    car.server.queue.lock().unwrap().since = None;
+    car.server.reception.stream_ended();
     car.wait_for_lines("Nothing is playing", "Play something on GTA VI");
     car.server.put_on("album");
     car.wait_until_heard();
     car.wait_for_lines("album", "Test");
     car.tune_away();
     car.drive_for(5600);
-    assert!(car.server.is_playing(), "what the player put on is theirs to stop");
-    assert!(car.server.asked().is_empty());
-}
-
-#[test]
-fn the_speakers_own_station_goes_on_with_what_was_on_last() {
-    let mut car = Car::on(VOID);
-    car.wait_until_heard();
-    car.tune(RADIO);
-    car.wait_until_heard();
+    assert!(car.server.is_playing());
     assert_eq!(car.server.asked(), ["play void"]);
 }
 
@@ -369,7 +362,7 @@ fn passing_a_station_does_not_stop_the_players_own_music() {
 fn what_can_not_be_played_says_why_and_is_logged_once() {
     let mut car = Car::on(VOID);
     car.wait_until_heard();
-    car.tune(4);
+    car.tune(MISSING);
     let problem = "Music Assistant: No such thing.";
     car.wait_for_lines("Can't be played", problem);
     car.wait_until_silent(Some(1.0));

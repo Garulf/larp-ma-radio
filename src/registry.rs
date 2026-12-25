@@ -51,12 +51,12 @@ const TEMPLATE_KEY: u32 = 0xc774_fde1;
 const ORDER_STEP: u32 = 1000;
 const MIN_UNLOCKED: usize = 22;
 /// The game may keep pointers to stations it dropped, so they are never freed. This bounds them.
-const MAX_BUILT: usize = 64;
+const MAX_BUILDS: usize = 64;
 
 #[derive(Default)]
 pub struct Registry {
     stations: Vec<u64>,
-    built: usize,
+    builds: usize,
 }
 
 #[derive(PartialEq)]
@@ -83,7 +83,7 @@ impl Registry {
         let Some(before) = snapshot(game)? else {
             return Ok(Outcome::NotReady);
         };
-        if self.is_present(&before) {
+        if self.stations.len() == wanted.len() && self.is_present(&before) {
             return Ok(Outcome::AlreadyPresent);
         }
         if before.total as usize != STOCK_COUNT {
@@ -105,8 +105,7 @@ impl Registry {
 
     fn is_present(&self, table: &Snapshot) -> bool {
         let unlocked = &table.slots[..table.unlocked as usize];
-        !self.stations.is_empty()
-            && table.total as usize == STOCK_COUNT + self.stations.len()
+        table.total as usize == STOCK_COUNT + self.stations.len()
             && self
                 .stations
                 .iter()
@@ -119,14 +118,14 @@ impl Registry {
         survey: &Survey,
         wanted: &[NewStation],
     ) -> Result<Vec<u64>, Refusal> {
-        if self.built + wanted.len() > MAX_BUILT || STOCK_COUNT + wanted.len() > CAPACITY {
+        if self.builds == MAX_BUILDS || STOCK_COUNT + wanted.len() > CAPACITY {
             return Err(Refusal::EngineFailed("too many stations"));
         }
+        self.builds += 1;
         let mut order = survey.highest_order;
         let mut stations = Vec::with_capacity(wanted.len());
         for station in wanted {
             order = order.checked_add(ORDER_STEP).ok_or(Refusal::UnexpectedStation("order"))?;
-            self.built += 1;
             let built = game
                 .build_station(broadcast(survey.template, station.key, order))
                 .ok_or(Refusal::EngineFailed("station not built"))?;

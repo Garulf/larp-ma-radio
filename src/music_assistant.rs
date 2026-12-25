@@ -48,8 +48,14 @@ impl Server {
         Ok(Self { address, token: token.to_owned() })
     }
 
-    /// The favorite playlists, then the smart ones that are not among them.
-    pub fn playlists(&self) -> Result<Vec<Playlist>, String> {
+    /// The chosen playlists in their order. If none is chosen, the favorite ones and then the smart
+    /// ones that are not among them.
+    pub fn playlists(&self, chosen: &[String]) -> Result<Vec<Playlist>, String> {
+        if !chosen.is_empty() {
+            let all = self.ask(LIST, json!({"limit": MOST_PLAYLISTS}))?;
+            let find = |uri: &String| entries(&all).find(|playlist| playlist["uri"] == **uri);
+            return Ok(chosen.iter().filter_map(find).filter_map(Playlist::read).collect());
+        }
         let favorites = self.ask(LIST, json!({"favorite": true, "limit": MOST_PLAYLISTS}))?;
         let all = self.ask(LIST, json!({"limit": MOST_PLAYLISTS}))?;
         let smart = entries(&all).filter(|playlist| is_smart(playlist));

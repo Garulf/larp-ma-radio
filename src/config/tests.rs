@@ -24,9 +24,31 @@ fn a_bad_line_is_reported_and_the_good_ones_still_work() {
     assert_eq!(
         config.problems,
         [
-            "line 1: expected @server = http://address or @speaker = name",
-            "line 2: expected @server = http://address or @speaker = name",
+            "line 1: expected @server = http://address, @speaker = name or @playlist = link",
+            "line 2: expected @server = http://address, @speaker = name or @playlist = link",
             "line 3: only http:// addresses work",
         ]
     );
+}
+
+#[test]
+fn playlists_are_chosen_by_the_link_the_browser_shows() {
+    let config = parse(
+        "@playlist = https://ma.lan/#/playlists/library/45\n@playlist = 7\n\
+         @playlist = library://playlist/55/\n@playlist = https://ma.lan/#/playlists/library/8?a=/b\n\
+         @playlist = 45",
+    );
+    let numbers = [45, 7, 55, 8].map(|number| format!("library://playlist/{number}"));
+    assert_eq!((config.playlists, config.problems), (numbers.to_vec(), Vec::new()));
+}
+
+#[test]
+fn a_link_to_anything_else_is_no_playlist() {
+    for link in
+        ["", "https://ma.lan/#/albums/library/45", "https://ma.lan/#/playlists/library/", "a45"]
+    {
+        let config = parse(&format!("@playlist = {link}"));
+        assert_eq!(config.playlists, Vec::<String>::new(), "{link}");
+        assert_eq!(config.problems, ["line 1: expected the link of a library playlist"]);
+    }
 }

@@ -43,7 +43,7 @@ fn a_small_lag_is_made_up_for_without_a_jump() {
     buffer.follow(now + ms(100));
     assert!((buffer.follow(now + ms(150)) - 1.001).abs() < 1e-6, "it is 50 ms late");
     assert_eq!(buffer.next_frame(), Some([0.0, 0.0]));
-    (0..100).for_each(|_| drop(buffer.next_frame()));
+    (0..100).for_each(|_| _ = buffer.next_frame());
     assert!(buffer.follow(now + ms(151)) < 1.0, "it is 50 ms early");
     assert_eq!(buffer.follow(now + ms(390)), 1.002, "never more than this");
 }

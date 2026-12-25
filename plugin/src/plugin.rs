@@ -11,7 +11,7 @@ use larp_ma_radio::podcasts;
 use larp_ma_radio::reception::Reception;
 use larp_ma_radio::registry::{NewStation, Outcome, Registry};
 use larp_ma_radio::speaker::Speaker;
-use larp_ma_radio::station::{Station, playlist_stations};
+use larp_ma_radio::station::{Station, left_out, playlist_stations};
 use larp_ma_radio::tape::Tape;
 use larp_ma_radio::tiles::{Tile, Wheel};
 use std::ffi::OsString;
@@ -44,7 +44,7 @@ fn run() {
     let Some((module, folder)) = own_module() else {
         return log("the mod's folder is unknown; nothing was changed");
     };
-    let (server, speaker) = match find_server(&folder) {
+    let (server, speaker, playlists) = match find_server(&folder) {
         Ok(found) => found,
         Err(problem) => return log(&format!("{problem}; nothing was changed")),
     };
@@ -59,7 +59,7 @@ fn run() {
         let (reception, say) = (reception.clone(), Sender::clone(&say));
         move || speaker.run(reception, say)
     });
-    let (mut stations, tape) = read_lineup(&server);
+    let (mut stations, tape) = read_lineup(&server, playlists);
     log(&format!("game code matches; adding {} station(s)", stations.len()));
 
     let scenes = SceneBoard::default();
@@ -169,14 +169,16 @@ fn follow_game(mut player: Player, settings: Settings) {
     }
 }
 
-/// Music Assistant and the speaker the game is to be, as the player's files say.
-fn find_server(folder: &Path) -> Result<(Server, Speaker), String> {
-    let Config { server, speaker, problems } = config::parse(&read_text(folder, CONFIG)?);
+/// Music Assistant, the speaker the game is to be and the chosen playlists, as the player's files
+/// say.
+fn find_server(folder: &Path) -> Result<(Server, Speaker, Vec<String>), String> {
+    let Config { server, speaker, playlists, problems } =
+        config::parse(&read_text(folder, CONFIG)?);
     problems.iter().for_each(|problem| log(&format!("{CONFIG} {problem}")));
     let address = server.ok_or_else(|| format!("{CONFIG} needs @server"))?;
     let server = Server::new(address.clone(), &read_text(folder, TOKEN_FILE)?)?;
     let key_file = folder.join(KEY_FILE);
-    Ok((server, Speaker { server: address, name: speaker, key_file }))
+    Ok((server, Speaker { server: address, name: speaker, key_file }, playlists))
 }
 
 fn read_text(folder: &Path, file: &str) -> Result<String, String> {
@@ -186,21 +188,28 @@ fn read_text(folder: &Path, file: &str) -> Result<String, String> {
 
 /// The stations of the wheel, and the podcasts. Asks for both at once, and waits so long that the
 /// game still starts in good time.
-fn read_lineup(server: &Server) -> (Vec<Station>, Option<Arc<Tape>>) {
+fn read_lineup(server: &Server, chosen: Vec<String>) -> (Vec<Station>, Option<Arc<Tape>>) {
     let deadline = Instant::now() + PATIENCE_FOR_SERVER;
-    let playlists = in_background(server.clone(), playlist_stations);
+    let playlists = in_background(server.clone(), {
+        let chosen = chosen.clone();
+        move |server| playlist_stations(server, &chosen)
+    });
     let podcasts = in_background(server.clone(), Server::podcasts);
-    let mut stations = vec![Station::speaker()];
-    stations.extend(wait_for("playlists", playlists, deadline).into_iter().flatten());
+    let stations = wait_for("playlists", playlists, deadline);
+    for uri in stations.iter().flat_map(|stations| left_out(&chosen, stations)) {
+        log(&format!(
+            "{uri} is no station: Music Assistant does not have it, or there are too many"
+        ));
+    }
     let shows = wait_for("podcasts", podcasts, deadline).filter(|shows| !shows.is_empty());
-    (stations, shows.map(|shows| Arc::new(Tape::new(shows))))
+    (stations.unwrap_or_default(), shows.map(|shows| Arc::new(Tape::new(shows))))
 }
 
 type Answer<T> = Result<T, String>;
 
 fn in_background<T: Send + 'static>(
     server: Server,
-    ask: fn(&Server) -> Answer<T>,
+    ask: impl FnOnce(&Server) -> Answer<T> + Send + 'static,
 ) -> Receiver<Answer<T>> {
     let (sender, receiver) = channel();
     std::thread::spawn(move || sender.send(ask(&server)));

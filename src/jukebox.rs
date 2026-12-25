@@ -17,8 +17,6 @@ const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Media {
-    /// Whatever the speaker plays, or played last.
-    Anything,
     Playlist(String),
     Episode(Order),
 }
@@ -202,7 +200,6 @@ impl Worker {
             return Ok(Outcome::Refrained);
         }
         match media {
-            Media::Anything => self.go_on(queue),
             Media::Playlist(uri) if queue.holds.as_ref() == Some(uri) => self.go_on(queue),
             Media::Playlist(uri) => {
                 let before = self.reception.streams();
@@ -218,7 +215,7 @@ impl Worker {
 
     /// Goes on with what the queue holds.
     fn go_on(&mut self, queue: Queue) -> Result<Outcome, String> {
-        if queue.is_playing || queue.holds.is_none() {
+        if queue.is_playing {
             return Ok(Outcome::Going);
         }
         let before = self.reception.streams();
