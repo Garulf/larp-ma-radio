@@ -8,7 +8,7 @@ use larp_ma_radio::scene::{CarRadio, Portable, Scene};
 use larp_ma_radio::signatures::*;
 use std::ffi::c_void;
 use std::time::Instant;
-use vicehook::natives::{AUDIO, ENTITY, PAD, PED, PLAYER};
+use vicehook::natives::{AUDIO, ENTITY, PED, PLAYER};
 use vicehook::{Arg, Entity, sys};
 use windows_sys::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows_sys::Win32::System::Threading::GetCurrentProcess;
@@ -18,7 +18,6 @@ const RECEIVER_STATION: u64 = 0x1c0;
 const RECEIVER_ENABLED: u64 = 0x3d7;
 const STATION_DESCRIPTOR: u64 = 0x360;
 const DESCRIPTOR_KEY: u64 = 8;
-const RADIO_WHEEL_CONTROL: u32 = 85;
 
 const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x1246_0107_7D95_5A79;
 const DOES_PLAYER_VEH_HAVE_RADIO: u64 = 0x0045_375E_EF69_681D;
@@ -131,8 +130,7 @@ impl LiveGame {
         let camera = self.camera();
         let (selected, tuned) = self.tuned_station();
         let selected = selected as usize;
-        let wheel_open = PAD::IS_CONTROL_PRESSED(0, RADIO_WHEEL_CONTROL);
-        let browsing = self.browsing.step(Instant::now(), selected, wheel_open);
+        let browsing = self.browsing.step(Instant::now(), selected);
         let ring = self.unlocked_count() as usize;
         Some(Scene {
             seated,
