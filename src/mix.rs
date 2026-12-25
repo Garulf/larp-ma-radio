@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Turns a station's audio into what a car radio sounds like, at the sound device's rate.
 //!
-//! The levels and the muffling follow LARP-SpotifyRadio, which matched them to the game.
+//! The levels and the muffling are matched to recordings of the game's own stations.
 
 use crate::buffer::AudioBuffer;
 use crate::decode::Frame;
 use crate::director::Target;
 use std::f32::consts::TAU;
 
-const CABIN_LEVEL: f32 = 0.65;
-const OUTSIDE_LEVEL: f32 = 0.55;
+const CABIN_LEVEL: f32 = 0.36;
+const OUTSIDE_LEVEL: f32 = 0.4;
 const OUTSIDE_CUTOFF_HZ: f32 = 2300.0;
 const FADE_SECONDS: f32 = 0.17;
 const LOUDNESS: f32 = 0.126;
@@ -24,7 +24,7 @@ pub struct Mixer {
     resampler: Resampler,
     gain: Frame,
     cabin: f32,
-    muffled: f32,
+    muffled: [f32; 2],
     power: f32,
 }
 
@@ -35,7 +35,7 @@ impl Mixer {
             resampler: Resampler::default(),
             gain: [0.0; 2],
             cabin: 0.0,
-            muffled: 0.0,
+            muffled: [0.0; 2],
             power: 0.0,
         }
     }
@@ -57,13 +57,15 @@ impl Mixer {
 
         for frame in &mut *out {
             self.cabin += (cabin_goal - self.cabin) * fade;
-            self.muffled += ((frame[0] + frame[1]) * 0.5 - self.muffled) * muffle;
+            self.muffled[0] += ((frame[0] + frame[1]) * 0.5 - self.muffled[0]) * muffle;
+            self.muffled[1] += (self.muffled[0] - self.muffled[1]) * muffle;
+            let muffled = self.muffled[1];
             for side in 0..2 {
                 self.gain[side] += (goal[side] - self.gain[side]) * fade;
                 if goal[side] == 0.0 && self.gain[side] < INAUDIBLE {
                     self.gain[side] = 0.0;
                 }
-                let sound = self.muffled + (frame[side] - self.muffled) * self.cabin;
+                let sound = muffled + (frame[side] - muffled) * self.cabin;
                 frame[side] = sound * self.gain[side] * loudness;
             }
         }

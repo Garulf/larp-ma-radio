@@ -53,10 +53,17 @@ fn resampling_leaves_a_clean_tone() {
 }
 
 #[test]
-fn outside_is_muffled_and_the_cabin_is_not() {
-    let (low, high) = (200.0, 9000.0);
-    assert!(steady(high, 0.2, OUTSIDE) < 0.4 * steady(low, 0.2, OUTSIDE));
-    assert!(steady(high, 0.2, CABIN) > 0.9 * steady(low, 0.2, CABIN));
+fn the_cabin_is_as_loud_as_the_original_stations() {
+    let level = steady(500.0, 0.2, CABIN);
+    assert!((0.03..0.06).contains(&level), "{level}");
+}
+
+#[test]
+fn outside_loses_its_treble_like_the_original_stations() {
+    let lost = |hertz| 20.0 * (steady(hertz, 0.2, CABIN) / steady(hertz, 0.2, OUTSIDE)).log10();
+    assert!(lost(300.0).abs() < 2.0, "{} dB at 300 Hz", lost(300.0));
+    assert!((5.0..12.0).contains(&lost(2800.0)), "{} dB at 2800 Hz", lost(2800.0));
+    assert!((12.0..20.0).contains(&lost(5600.0)), "{} dB at 5600 Hz", lost(5600.0));
 }
 
 #[test]

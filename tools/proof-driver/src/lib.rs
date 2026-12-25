@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Runs the commands in the file that `LARP_PROOF_COMMANDS` names, one a line, and empties it:
-//! `car`, `leave`, `enter`, `where`, and `away <metres>` to stand that far behind the car.
+//! `car` puts the player in a new one, `seat` back in it at once, `keep` leaves its engine running,
+//! `leave` and `enter` walk, `away <metres>` stands behind it, `safe` makes the player unhurt by
+//! traffic and `where` logs the place and station.
 #![cfg(windows)]
 
 use vicehook::natives::{AUDIO, ENTITY, PATHFIND, PED, PLAYER, TASK, VEHICLE};
@@ -38,6 +40,9 @@ fn run() {
                     }
                     None => log("no car: the game refused it"),
                 },
+                "keep" => VEHICLE::SET_VEHICLE_KEEP_ENGINE_ON_WHEN_ABANDONED(car, true),
+                "seat" => PED::SET_PED_INTO_VEHICLE(player, car, DRIVER_SEAT),
+                "safe" => ENTITY::SET_ENTITY_INVINCIBLE(player, true),
                 "leave" => TASK::TASK_LEAVE_VEHICLE(player, car, 0, Entity::default(), 0, 0),
                 "enter" => TASK::TASK_ENTER_VEHICLE(
                     player,

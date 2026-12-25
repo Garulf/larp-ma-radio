@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 const TONE: &[u8] = include_bytes!("data/tone-440.mp3");
 const TITLE_INTERVAL: usize = 1024;
 const PATIENCE: Duration = Duration::from_secs(8);
+/// Well below the test tone in the cabin (0.06) and beside the car (0.03), well above silence.
+const AUDIBLE: f32 = 0.015;
 
 /// Repeats a tone to every listener, at the speed it plays.
 struct Server {
@@ -216,7 +218,7 @@ impl Car {
     }
 
     fn wait_until_heard(&mut self) {
-        wait_for("music", || self.hear(Some(1.0)) > 0.05);
+        wait_for("music", || self.hear(Some(1.0)) > AUDIBLE);
     }
 
     fn wait_until_silent(&mut self, volume: Option<f32>) {
@@ -231,7 +233,7 @@ fn music_carries_on_outside_and_stops_out_of_earshot() {
     car.wait_until_heard();
     car.get_out(3.0);
     for _ in 0..50 {
-        assert!(car.hear(Some(1.0)) > 0.02, "still playing beside the car");
+        assert!(car.hear(Some(1.0)) > AUDIBLE, "still playing beside the car");
     }
     car.get_out(50.0);
     car.wait_until_silent(Some(1.0));
