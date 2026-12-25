@@ -315,16 +315,14 @@ fn a_game_that_stops_reporting_goes_silent() {
 }
 
 #[test]
-fn speech_and_cutscenes_turn_the_music_down() {
+fn speech_turns_the_music_down() {
     let server = Server::start();
     let mut car = Car::new(vec![server.station("jazz")]);
     car.wait_until_heard();
     let normal = car.step(Some(0.8)).left;
     car.scene.speech = true;
     let under_speech = car.step(Some(0.8)).left;
-    car.scene.cinematic = true;
-    let under_cinematic = car.step(Some(0.8)).left;
-    assert!(normal == 0.8 && under_speech < 0.5 * normal && under_cinematic < under_speech);
+    assert!(normal == 0.8 && under_speech < 0.5 * normal);
 }
 
 #[test]

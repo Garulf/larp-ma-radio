@@ -59,7 +59,6 @@ pub struct Scene {
     pub camera: Position,
     pub camera_right: Position,
     pub speech: bool,
-    pub cinematic: bool,
     /// Our stations that the selection on the wheel is about to reach.
     pub nearby: Nearby,
 }

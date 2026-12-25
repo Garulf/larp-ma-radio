@@ -24,7 +24,6 @@ const DOES_PLAYER_VEH_HAVE_RADIO: u64 = 0x0045_375E_EF69_681D;
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const IS_RADIO_RETUNING: u64 = 0xB5DE_B19A_5EAE_58C6;
 const IS_ANY_CONVERSATION_PLAYING: u64 = 0x0FE6_A190_5D35_3621;
-const IS_CINEMATIC_CAM_RENDERING: u64 = 0xCE55_2407_4083_87F8;
 
 type LockRoutine = unsafe extern "system" fn(*mut c_void);
 type Allocate = unsafe extern "system" fn(usize) -> *mut c_void;
@@ -147,7 +146,6 @@ impl LiveGame {
             camera: xyz(camera.0[3]),
             camera_right: xyz(camera.0[0]),
             speech: flag(IS_ANY_CONVERSATION_PLAYING, &[&false]),
-            cinematic: flag(IS_CINEMATIC_CAM_RENDERING, &[]),
             nearby: if browsing { nearby(selected, ring, ours) } else { Default::default() },
         })
     }

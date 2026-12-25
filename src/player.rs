@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 const STALE_AROUND: Duration = Duration::from_millis(400);
 const STALE_IN_THE_EARS: Duration = Duration::from_millis(2500);
 const UNDER_SPEECH: f32 = 0.48;
-const UNDER_CINEMATIC: f32 = 0.35;
 
 /// The latest look at the game, handed over by the script.
 #[derive(Clone, Default)]
@@ -120,9 +119,5 @@ impl Player {
 }
 
 fn ducking(scene: &Scene) -> f32 {
-    match scene {
-        Scene { cinematic: true, .. } => UNDER_CINEMATIC,
-        Scene { speech: true, .. } => UNDER_SPEECH,
-        _ => 1.0,
-    }
+    if scene.speech { UNDER_SPEECH } else { 1.0 }
 }
