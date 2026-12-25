@@ -12,7 +12,7 @@ pub const STORED_BYTES: usize = SIDE * SIDE / 2;
 /// colours of a screen, the layout of its tiles, and that it has one level.
 pub const DESCRIPTION: [u8; 14] = {
     let [low, high] = (SIDE as u16).to_le_bytes();
-    [low, high, low, high, 1, 0, 1, 72, 9, 0, 1, 0, 0, 0]
+    [low, high, low, high, 1, 0, 1, 72, 10, 0, 1, 0, 0, 0]
 };
 
 /// What a station without a picture of its own shows.

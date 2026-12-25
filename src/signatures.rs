@@ -44,6 +44,11 @@ const fn function(place: u64, start: u128) -> Function {
 
 /// Gives a script or menu one of the interface's pictures by its key.
 pub const STORE_PICTURE: Function = function(0x403_7a10, 0x41565657534883ec584889cf4c89c14d);
+/// Says whether the picture that a part of the interface waits for is loaded. Until then it is not
+/// asked for.
+pub const PICTURE_LOADED: Function = function(0x13b_8a20, 0x41574156415541545657534883ec304c);
+/// Gives the width and height of one of the interface's pictures by its key.
+pub const PICTURE_SIZE: Function = function(0x15b_e960, 0x564883ec2048c701000000004885d274);
 /// Makes such a picture from a texture.
 pub const PICTURE_FROM_TEXTURE: Function = function(0x403_6f20, 0x415741564154565755534883ec60c5f8);
 /// Gives the memory for the pixels of a downloaded picture.

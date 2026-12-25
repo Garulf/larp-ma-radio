@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Pictures of our own among those of the game's interface. The game asks for a picture by its key,
-//! and for a key of ours it gets one made from our pixels. All its own pictures stay as they are.
+//! Pictures of our own among those of the game's interface. The game asks by a picture's key whether
+//! it is loaded, how large it is and then for the picture itself. For a key of ours it gets one made
+//! from our pixels. All its own pictures stay as they are.
 
 use crate::hook::Original;
 use crate::live_game::read_memory;
-use larp_ma_radio::artwork::DESCRIPTION;
+use larp_ma_radio::artwork::{DESCRIPTION, SIDE};
 use larp_ma_radio::signatures::{
-    CREATE_TEXTURE, PICTURE_FROM_TEXTURE, PIXEL_MEMORY, STORE_PICTURE,
+    CREATE_TEXTURE, PICTURE_FROM_TEXTURE, PICTURE_LOADED, PICTURE_SIZE, PIXEL_MEMORY, STORE_PICTURE,
 };
 use std::ffi::c_void;
 use std::sync::{Mutex, PoisonError};
@@ -20,9 +21,13 @@ const FIRST_KEY: u64 = 0x4d41_5250_4943_0001;
 const PICTURE_MAKER: usize = 0x18;
 /// Where a request says what the picture is for.
 const PURPOSE: usize = 0x10;
+/// Where a part of the interface keeps the key of the picture it waits for.
+const AWAITED: usize = 0x08;
 
 type StorePicture =
     unsafe extern "system" fn(*const u8, *const u8, u64, *const [f32; 4]) -> *mut c_void;
+type PictureLoaded = unsafe extern "system" fn(*const u8) -> u32;
+type PictureSize = unsafe extern "system" fn(*mut [f32; 2], u64);
 type PictureFromTexture = unsafe extern "system" fn(
     maker: u64,
     texture: u64,
@@ -64,14 +69,20 @@ enum Picture {
 
 static PICTURES: Mutex<Vec<Picture>> = Mutex::new(Vec::new());
 static STORE: Original = Original::new();
+static LOADED: Original = Original::new();
+static SIZE: Original = Original::new();
 
 /// Lets the game find our pictures, if its code is as expected.
 pub fn attach(module: HMODULE) -> bool {
     let base = base();
     let called = [PICTURE_FROM_TEXTURE, PIXEL_MEMORY, CREATE_TEXTURE];
     called.iter().all(|function| function.is_there(read_memory, base))
-        // SAFETY: ours takes and gives what `StorePicture` says, as the game's does.
-        && unsafe { STORE.hook(module, STORE_PICTURE, store_picture as *const c_void) }
+        // SAFETY: each of ours takes and gives what the type of the game's function says.
+        && unsafe {
+            STORE.hook(module, STORE_PICTURE, store_picture as *const c_void)
+                && SIZE.hook(module, PICTURE_SIZE, picture_size as *const c_void)
+                && LOADED.hook(module, PICTURE_LOADED, picture_loaded as *const c_void)
+        }
 }
 
 /// Adds a picture as `artwork::prepare` makes it, and gives its key.
@@ -108,6 +119,28 @@ unsafe extern "system" fn store_picture(
     // SAFETY: this is the game's function as it was, with the game's own arguments.
     unsafe {
         std::mem::transmute::<*mut c_void, StorePicture>(original)(source, request, key, area)
+    }
+}
+
+unsafe extern "system" fn picture_loaded(waiting: *const u8) -> u32 {
+    // SAFETY: the game's own code reads the key from the same place.
+    let key = unsafe { waiting.add(AWAITED).cast::<u64>().read() };
+    if texture_of(key).is_some() {
+        return 1;
+    }
+    let Some(original) = LOADED.get() else { return 0 };
+    // SAFETY: this is the game's function as it was, with the game's own argument.
+    unsafe { std::mem::transmute::<*mut c_void, PictureLoaded>(original)(waiting) }
+}
+
+unsafe extern "system" fn picture_size(size: *mut [f32; 2], key: u64) {
+    if texture_of(key).is_some() {
+        // SAFETY: the game passes the place for its answer.
+        return unsafe { size.write_unaligned([SIDE as f32; 2]) };
+    }
+    if let Some(original) = SIZE.get() {
+        // SAFETY: this is the game's function as it was, with the game's own arguments.
+        unsafe { std::mem::transmute::<*mut c_void, PictureSize>(original)(size, key) }
     }
 }
 
