@@ -14,6 +14,7 @@
 //! `alloc` makes room for new data, `poke <address> <hex groups of 8>` writes it and
 //! `label <hash> <text>` gives a label its text. `watch <address> <w or rw>` notes which code
 //! touches it in the next seconds and `calls <place>` lists the calls to a function.
+//! `append <address>` adds an entry to the page of podcasts each time it is shown.
 //! `around <what> <methods>` looks for something in the script's memory before and after them.
 #![cfg(windows)]
 
@@ -36,6 +37,7 @@ const STATION_DESCRIPTOR: u64 = 0x360;
 mod calls;
 mod memory;
 mod radios;
+mod shows;
 mod texts;
 mod watch;
 
@@ -94,6 +96,7 @@ fn run() {
                 watch if watch.starts_with("watch ") => watch::watch(watch[6..].trim()),
                 calls if calls.starts_with("calls ") => calls::list(calls[6..].trim()),
                 around if around.starts_with("around ") => calls::seek_around(around[7..].trim()),
+                append if append.starts_with("append ") => shows::set_extra(append[7..].trim()),
                 "alloc" => log(&format!("allocated {:#x}", memory::allocate())),
                 poke if poke.starts_with("poke ") => {
                     let done = memory::poke(poke[5..].trim()).is_some();
