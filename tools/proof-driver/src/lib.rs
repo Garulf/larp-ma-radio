@@ -2,7 +2,10 @@
 //! Runs the commands in the file that `LARP_PROOF_COMMANDS` names, one a line, and empties it:
 //! `car` puts the player in a new one, `seat` back in it at once, `keep` leaves its engine running,
 //! `leave` and `enter` walk, `away <metres>` stands behind it, `safe` makes the player unhurt by
-//! traffic, `where` logs the place and station, and `tiles` lists the wheel's names and pictures.
+//! traffic, `where` logs the place and station, `tiles` lists the wheel's names and pictures,
+//! `radios <metres>` lists everything near that has a radio, `spawn <model>` puts an object before
+//! the player, `request <key>` and `own <key>` ask for a station on the nearest radio and on the
+//! player's own, `off <metres>` stands so far from the last `spawn`, and `listen` and `asked` show whose radio the game's scripts look at.
 #![cfg(windows)]
 
 use vicehook::natives::{AUDIO, ENTITY, PATHFIND, PED, PLAYER, TASK, VEHICLE};
@@ -19,6 +22,8 @@ const TILE_COUNT: u64 = 0x10;
 const STATIONS: u64 = 0x40;
 const UNLOCKED: u64 = 0x964;
 const STATION_DESCRIPTOR: u64 = 0x360;
+
+mod radios;
 
 vicehook::plugin!(run);
 
@@ -67,6 +72,20 @@ fn run() {
                     log(&format!("at {x:.0} {y:.0} {z:.0}, seated {seated}, station {station}"));
                 }
                 "tiles" => log_tiles().unwrap_or_else(|| log("the tile list is unreadable")),
+                "listen" => radios::listen(),
+                "asked" => radios::log_asked(),
+                near if near.starts_with("radios ") => {
+                    radios::log_radios(near[7..].trim().parse().unwrap_or(40.0));
+                }
+                key if key.starts_with("request ") => radios::request(key[8..].trim(), false),
+                key if key.starts_with("own ") => radios::request(key[4..].trim(), true),
+                model if model.starts_with("spawn ") => radios::spawn(model[6..].trim()),
+                ahead if ahead.starts_with("ahead ") => {
+                    radios::set_ahead(ahead[6..].trim().parse().unwrap_or(2.0));
+                }
+                off if off.starts_with("off ") => {
+                    radios::stand_off(off[4..].trim().parse().unwrap_or(2.0));
+                }
                 away if away.starts_with("away ") => {
                     let metres: f32 = away[5..].trim().parse().unwrap_or(5.0);
                     let behind = Vector3::new(0.0, -metres, 0.5);
@@ -144,8 +163,10 @@ fn spawn_on_road(player: Entity) -> Option<Entity> {
         false,
     );
     if !found {
-        log("no road nearby");
-        return None;
+        log("no road nearby, so it goes ahead of the player");
+        let ahead = Vector3::new(0.0, 6.0, 0.5);
+        node = ENTITY::GET_OFFSET_FROM_ENTITY_IN_WORLD_COORDS(player, ahead);
+        heading = ENTITY::GET_ENTITY_HEADING(player);
     }
     spawn_vehicle("banshee", node, heading)
 }
