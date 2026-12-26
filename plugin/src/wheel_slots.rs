@@ -3,10 +3,10 @@
 //! while the selection moves.
 
 use crate::hook::Original;
-use crate::live_game::{read_memory, read_pointer};
+use crate::live_game::{read_array, read_memory, read_pointer};
 use crate::script_call::{Call, Native, ask};
 use larp_ma_radio::signatures::*;
-use larp_ma_radio::wheel_window::{Look, SLOTS, Wheel, repaint};
+use larp_ma_radio::wheel_window::{Look, Repaint, SLOTS, Wheel, Write};
 use std::ffi::c_void;
 use std::ops::Range;
 use std::sync::Mutex;
@@ -31,7 +31,7 @@ pub fn attach(module: HMODULE) -> bool {
         (&TUNED, TUNED_TO, tuned_to),
         (&TUNING, TUNE, tune),
     ];
-    STATION_LOOK.is_there(read_memory, game(0))
+    [STATION_LOOK, FIELD_CHANGED].iter().all(|function| function.is_there(read_memory, game(0)))
         // SAFETY: scripts call all of these with a pointer to a `Call`.
         && hooks.into_iter().all(|(original, game, ours)| unsafe {
             original.hook(module, game, ours as *const c_void)
@@ -89,18 +89,31 @@ unsafe extern "system" fn tune(call: &Call) {
 /// A script waits for the answer of `tune` meanwhile, so nothing moves in the scripts' memory.
 fn repaint_tiles(looks: &[(Look, Look)]) {
     let Some(start) = read_pointer(game(ALL_OBJECTS)) else { return };
+    let mut repaint = Repaint::default();
     for part in readable_parts(start..start + ALL_OBJECTS_SIZE) {
-        let length = (part.end - part.start) as usize;
-        // SAFETY: Windows says that all of it can be read, and it is only looked at until the
-        // writes are known.
-        let writes =
-            repaint(unsafe { std::slice::from_raw_parts(part.start as *const u8, length) }, looks);
-        for write in writes {
-            let place = (part.start + write.place as u64) as *mut u8;
-            // SAFETY: the place is inside a tile's object, which was found there just now.
-            unsafe { place.copy_from_nonoverlapping(write.bytes.as_ptr(), write.bytes.len()) };
-        }
+        // SAFETY: Windows says that all of it can be read, and nothing is written meanwhile.
+        let memory = unsafe {
+            std::slice::from_raw_parts(part.start as *const u8, (part.end - part.start) as usize)
+        };
+        repaint.look_through(part.start, memory, looks);
     }
+    repaint.writes.iter().for_each(write);
+    for picture in repaint.pictures(read_array) {
+        write(&picture);
+        call_game(FIELD_CHANGED, &[WHEEL_PAGE, picture.place]);
+    }
+}
+
+fn write(Write { place, bytes }: &Write) {
+    // SAFETY: the place is inside a tile's object, which was found there just now.
+    unsafe { (*place as *mut u8).copy_from_nonoverlapping(bytes.as_ptr(), bytes.len()) };
+}
+
+/// Calls one of the functions that `attach` checked, the way a script does.
+fn call_game(function: Function, arguments: &[u64]) {
+    let call = Call::new(arguments, &mut []);
+    // SAFETY: scripts call all of these with a pointer to a `Call`.
+    unsafe { std::mem::transmute::<u64, Native>(game(function.place))(&call) }
 }
 
 /// The scripts' memory has gaps.
@@ -129,9 +142,7 @@ fn readable_parts(whole: Range<u64>) -> Vec<Range<u64>> {
 
 fn look_of(station: u32) -> Look {
     let mut look = [0u8; 32];
-    let arguments = [station.into(), look.as_mut_ptr() as u64];
-    let call = Call::new(&arguments, &mut []);
-    // SAFETY: `attach` checked the code, which fills in 24 bytes.
-    unsafe { std::mem::transmute::<u64, Native>(game(STATION_LOOK.place))(&call) }
+    // The function fills in 24 bytes.
+    call_game(STATION_LOOK, &[station.into(), look.as_mut_ptr() as u64]);
     look[..16].try_into().unwrap()
 }

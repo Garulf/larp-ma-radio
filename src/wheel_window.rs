@@ -110,47 +110,93 @@ impl Listing {
 /// A station's key, name and picture, the way the game hands them to the wheel's script.
 pub type Look = [u8; 16];
 
-/// The two objects that the script keeps for each tile: its own and the one the page shows. Each
-/// starts with its type, which is a place in the script's module.
+/// The key of one of the interface's pictures.
+type Picture = [u8; WORD];
+
+/// The objects that the script keeps for each tile. Each starts with its type, which is a place in
+/// a script's module. There is its own one, the one the page shows, the state of the page's tile,
+/// which has the picture once more, and one that points to the last two.
 const OWN: u64 = 0x32_fc18;
 const SHOWN: u64 = 0x3b_4560;
+const STATE: u64 = 0xb8_bd40;
+const HOLDER: u64 = 0x38_5300;
 /// The script's own has the station's key once more before the look.
 const KEY: usize = 8;
+const PICTURE_OF_LOOK: usize = 8;
+const SHOWN_OF_HOLDER: usize = 0x10;
+const STATE_OF_HOLDER: usize = 0x18;
+const PICTURE_OF_STATE: u64 = 0x10;
 const WORD: usize = 8;
 /// Modules start at multiples of this, wherever they are loaded.
 const MODULE_ALIGNMENT: u64 = 0x1_0000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Write {
-    pub place: usize,
+    pub place: u64,
     pub bytes: Vec<u8>,
 }
 
 /// What to write into the scripts' memory so that the tiles with the first look of a pair get the
 /// second one.
-pub fn repaint(memory: &[u8], changes: &[(Look, Look)]) -> Vec<Write> {
-    let mut writes = Vec::new();
-    for (index, word) in memory.as_chunks::<WORD>().0.iter().enumerate() {
-        let Some((from, to)) = changes.iter().find(|(from, _)| from[..WORD] == word[..]) else {
-            continue;
-        };
-        let place = index * WORD;
-        if memory.get(place..place + from.len()) != Some(from) {
-            continue;
-        }
-        if is_type(memory, place.checked_sub(WORD), SHOWN) {
-            writes.push(Write { place, bytes: to.to_vec() });
-        } else if is_type(memory, place.checked_sub(WORD + KEY), OWN) {
-            let bytes = [&to[..4], &[0; 4], to].concat();
-            writes.push(Write { place: place - KEY, bytes });
-        }
-    }
-    writes
+#[derive(Default)]
+pub struct Repaint {
+    pub writes: Vec<Write>,
+    /// The objects the page shows that change, with their new pictures.
+    shown: Vec<(u64, Picture)>,
+    /// Which object the page shows for which state.
+    holders: Vec<(u64, u64)>,
 }
 
-fn is_type(memory: &[u8], place: Option<usize>, offset: u64) -> bool {
-    let word = place.and_then(|place| memory.get(place..)?.first_chunk());
-    let module = word.and_then(|word| u64::from_le_bytes(*word).checked_sub(offset));
+impl Repaint {
+    /// Looks through a part of the memory, which begins at `start`.
+    pub fn look_through(&mut self, start: u64, memory: &[u8], changes: &[(Look, Look)]) {
+        for (index, word) in memory.as_chunks::<WORD>().0.iter().enumerate() {
+            let place = index * WORD;
+            if is_type(*word, HOLDER) {
+                let pointer = |at| word_at(memory, place + at).map(u64::from_le_bytes);
+                self.holders.extend(pointer(SHOWN_OF_HOLDER).zip(pointer(STATE_OF_HOLDER)));
+                continue;
+            }
+            let Some((from, to)) = changes.iter().find(|(from, _)| from[..WORD] == word[..]) else {
+                continue;
+            };
+            if memory.get(place..place + from.len()) != Some(from) {
+                continue;
+            }
+            let has_type = |before: usize, offset| {
+                let object = place.checked_sub(before).and_then(|object| word_at(memory, object));
+                object.is_some_and(|word| is_type(word, offset))
+            };
+            if has_type(WORD, SHOWN) {
+                let picture = word_at(to, PICTURE_OF_LOOK).expect("a look has a picture");
+                self.shown.push((start + (place - WORD) as u64, picture));
+                self.writes.push(Write { place: start + place as u64, bytes: to.to_vec() });
+            } else if has_type(WORD + KEY, OWN) {
+                let bytes = [&to[..4], &[0; 4], to].concat();
+                self.writes.push(Write { place: start + (place - KEY) as u64, bytes });
+            }
+        }
+    }
+
+    /// The pictures in the states of the tiles that change. The page only looks at them again when
+    /// it is told to, which the script leaves out while the radio is off.
+    pub fn pictures(&self, read: impl Fn(u64) -> Option<[u8; WORD]>) -> Vec<Write> {
+        let picture_of = |object| self.shown.iter().find(|(shown, _)| *shown == object);
+        let changed = self.holders.iter().filter_map(|(shown, state)| {
+            let (_, picture) = picture_of(*shown)?;
+            read(*state).filter(|word| is_type(*word, STATE))?;
+            Some(Write { place: state + PICTURE_OF_STATE, bytes: picture.to_vec() })
+        });
+        changed.collect()
+    }
+}
+
+fn word_at(memory: &[u8], place: usize) -> Option<[u8; WORD]> {
+    memory.get(place..)?.first_chunk().copied()
+}
+
+fn is_type(word: [u8; WORD], offset: u64) -> bool {
+    let module = u64::from_le_bytes(word).checked_sub(offset);
     module.is_some_and(|module| module != 0 && module % MODULE_ALIGNMENT == 0)
 }
 

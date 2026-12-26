@@ -142,9 +142,27 @@ fn on_page(module: u64, look: Look) -> Vec<u8> {
     [&(module + SHOWN).to_le_bytes()[..], &look, &0x1_2e12_2af8_u64.to_le_bytes()].concat()
 }
 
+const START: u64 = 0x1_2e00_0000;
+
+fn words(words: &[u64]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// What points to a tile's object on the page and to its state.
+fn holder(shown: u64, state: u64) -> Vec<u8> {
+    words(&[MODULE + HOLDER, 0x1_2ec6_9130, shown, state])
+}
+
+fn repaint(memory: &[u8], changes: &[(Look, Look)]) -> Repaint {
+    let mut repaint = Repaint::default();
+    repaint.look_through(START, memory, changes);
+    repaint
+}
+
 fn apply(mut memory: Vec<u8>, writes: &[Write]) -> Vec<u8> {
     for write in writes {
-        memory[write.place..write.place + write.bytes.len()].copy_from_slice(&write.bytes);
+        let place = (write.place - START) as usize;
+        memory[place..place + write.bytes.len()].copy_from_slice(&write.bytes);
     }
     memory
 }
@@ -156,8 +174,29 @@ fn both_objects_of_a_tile_get_the_new_look() {
         [vec![0; 24], own(MODULE, first), on_page(MODULE, second), own(MODULE, second)].concat()
     };
     let memory = scene(a, b);
-    let writes = repaint(&memory, &[(a, b), (b, c)]);
+    let writes = repaint(&memory, &[(a, b), (b, c)]).writes;
     assert_eq!(apply(memory, &writes), scene(b, c));
+}
+
+#[test]
+fn the_states_of_changed_tiles_get_the_new_picture() {
+    let (a, b, c) = (look(1, 10), look(2, 10), look(3, 30));
+    let size = on_page(MODULE, a).len() as u64;
+    let (state, other_state, no_state) = (0x1_2ed8_9a70, 0x1_2ed8_9a90, 0x1_2ed8_9ab0);
+    let mut repaint = Repaint::default();
+    let holders = [holder(START, state), holder(START + size, other_state)].concat();
+    repaint.look_through(START + 0x10_0000, &holders, &[(a, c)]);
+    let tiles = [on_page(MODULE, a), on_page(MODULE, b)].concat();
+    repaint.look_through(START, &tiles, &[(a, c)]);
+    repaint.look_through(START + 0x20_0000, &holder(START, no_state), &[(a, c)]);
+
+    let read = |place| {
+        let kind = if place == no_state { SHOWN } else { STATE };
+        Some((MODULE + kind).to_le_bytes())
+    };
+    let picture = Write { place: state + 0x10, bytes: 30u64.to_le_bytes().to_vec() };
+    assert_eq!(repaint.pictures(read), [picture]);
+    assert_eq!(repaint.pictures(|_| None), []);
 }
 
 #[test]
@@ -168,5 +207,5 @@ fn anything_else_with_the_same_station_is_left_alone() {
     let no_type = [vec![0; 16], a.to_vec()].concat();
     let cut_off = own(MODULE, a)[..24].to_vec();
     let memory = [a.to_vec(), other_picture, other_type, no_type, cut_off].concat();
-    assert_eq!(repaint(&memory, &[(a, b)]), []);
+    assert_eq!(repaint(&memory, &[(a, b)]).writes, []);
 }

@@ -69,6 +69,10 @@ pub const STATION_KEY: Function = function(0x4bf_4a40, 0x5657_5348_83ec_3083_791
 pub const STATION_LOOK: Function = function(0x4bf_49f0, 0x5657_4883_ec28_8379_1000_4889_ce78_2b48);
 pub const TUNED_TO: Function = function(0x4bf_40d0, 0x5657_5348_83ec_4083_7910_0048_89ce_784e);
 pub const TUNE: Function = function(0x4bf_8a80, 0x5657_4883_ec38_8379_1000_4889_ce78_3f48);
+/// Called by scripts to tell the page that a field of its data has changed.
+pub const FIELD_CHANGED: Function = function(0x44c_c950, 0x5657_4883_ec28_8379_1000_4889_ce78_2b48);
+/// The data of the page with the wheel.
+pub const WHEEL_PAGE: u64 = 0xaae9_639c;
 /// The rest is for podcasts.
 /// The first two are the game's side of its scripts: making an object and finding a method.
 pub const NEW_OBJECT: Function = function(0x7c_d470, 0x5657_5348_83ec_3048_8d5c_2428_4889_ce48);

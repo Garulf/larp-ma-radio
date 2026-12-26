@@ -327,7 +327,7 @@ impl Game for LiveGame {
     }
 }
 
-fn read_array<const N: usize>(address: u64) -> Option<[u8; N]> {
+pub fn read_array<const N: usize>(address: u64) -> Option<[u8; N]> {
     let mut bytes = [0; N];
     read_memory(address, &mut bytes).then_some(bytes)
 }
