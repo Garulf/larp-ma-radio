@@ -89,6 +89,7 @@ impl Jukebox {
             shared: Arc::clone(&shared),
             log,
             queue: None,
+            is_clean: false,
             ours: None,
             turn: None,
             started: None,
@@ -150,6 +151,8 @@ struct Worker {
     log: Sender<String>,
     /// The speaker and the queue that Music Assistant has for it.
     queue: Option<(String, String)>,
+    /// What the last game left playing was stopped.
+    is_clean: bool,
     /// What we made it play. Anything else was put on by the player and is theirs to stop.
     ours: Option<Ours>,
     /// That of the episode last put on.
@@ -213,6 +216,7 @@ impl Worker {
     }
 
     fn carry_out(&mut self, wish: Option<&Wish>) -> Result<Outcome, String> {
+        self.clean_up()?;
         let Some(Wish { media, ahead }) = wish else {
             return self.fall_silent().map(|()| Outcome::Going);
         };
@@ -310,6 +314,19 @@ impl Worker {
         self.has_started(before);
         self.turn = Some(order.turn);
         Ok(Outcome::After(before))
+    }
+
+    /// The speaker is there only while the game runs, but the server plays on when it is gone.
+    fn clean_up(&mut self) -> Result<(), String> {
+        if self.is_clean || self.reception.speaker().is_none() {
+            return Ok(());
+        }
+        let queue = self.look()?;
+        if queue.is_playing {
+            self.server.pause(&queue.id)?;
+        }
+        self.is_clean = true;
+        Ok(())
     }
 
     /// Nobody listens any more. A pause does nothing to what was started a moment ago and is not

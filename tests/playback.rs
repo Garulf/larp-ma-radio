@@ -46,6 +46,7 @@ struct Server {
     asked: Arc<Mutex<Vec<String>>>,
     /// Songs start only a while after the server said so.
     is_late: Arc<AtomicBool>,
+    was_looked_at: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -70,6 +71,7 @@ impl Server {
             queue: Arc::default(),
             asked: Arc::default(),
             is_late: Arc::default(),
+            was_looked_at: Arc::default(),
         };
         server.reception.connected("key".to_owned());
         let answering = server.clone();
@@ -109,6 +111,7 @@ impl Server {
                 return Some(json!([{"player_id": "pl1", "protocols": [{"protocol_id": "key"}]}]));
             }
             "player_queues/get" => {
+                self.was_looked_at.store(true, Ordering::Relaxed);
                 let state = if queue.since.is_some() { "playing" } else { "paused" };
                 let song =
                     json!({"uri": queue.holds, "provider_mappings": [{"item_id": queue.holds}]});
@@ -229,6 +232,12 @@ struct Car {
 impl Car {
     fn on(station: usize) -> Self {
         let (server, api) = Server::start();
+        let car = Self::with(server, api, station);
+        wait_for("the first look", || car.server.was_looked_at.load(Ordering::Relaxed));
+        car
+    }
+
+    fn with(server: Server, api: Api, station: usize) -> Self {
         let (scenes, deck) = (SceneBoard::default(), SharedDeck::default());
         let (say, log) = channel();
         let reception = server.reception.clone();
@@ -426,6 +435,21 @@ fn a_station_near_the_selection_is_ready_when_it_is_reached() {
         ["songs of void", "join void"],
         "neither passed by nor started twice"
     );
+}
+
+#[test]
+fn what_the_last_game_left_playing_is_stopped() {
+    let (server, api) = Server::start();
+    server.put_on("leftover");
+    let mut car = Car::with(server, api, VOID);
+    car.tune_away();
+    wait_for("the pause", || !car.server.is_playing());
+    car.scene.nearby[0] = Some(VOID);
+    wait_for("the station ahead", || {
+        car.step();
+        car.server.is_playing()
+    });
+    assert_eq!(car.server.asked(), ["pause", "songs of void", "join void"]);
 }
 
 #[test]
