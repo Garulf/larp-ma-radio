@@ -19,6 +19,7 @@
 //! each value, a frame apart, and `part <address>` only tells it, of an object among that data.
 //! `append <address>` adds an entry to the page of podcasts each time it is shown.
 //! `times` shows how long each plugin takes per frame, on average and lately at most.
+//! `decoders` lists the sound decoders in use and `tone <address>` puts a tone into one of them.
 //! `around <what> <methods>` looks for something in the script's memory before and after them.
 #![cfg(windows)]
 
@@ -39,6 +40,7 @@ const UNLOCKED: u64 = 0x964;
 const STATION_DESCRIPTOR: u64 = 0x360;
 
 mod calls;
+mod decoders;
 mod memory;
 mod menus;
 mod natives;
@@ -107,6 +109,8 @@ fn run() {
                     log(&format!("part changed: {done}"));
                 }
                 "times" => log_times(),
+                "decoders" => decoders::list(),
+                tone if tone.starts_with("tone ") => decoders::tone(tone[5..].trim()),
                 "texts" => texts::note(),
                 // SAFETY: a plain request to ViceHook, which reloads once the scripts have paused.
                 "reload" => unsafe { sys::requestPluginReload() },
