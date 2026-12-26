@@ -2,7 +2,8 @@
 //! `listen <settings> <token file> <key file> [step]...` is a speaker of Music Assistant that nobody
 //! hears. Each step is what the radio is tuned to, and it says when sound comes and how loud:
 //! `off`, the start of a playlist's name, `episode` for the newest of the first podcast,
-//! or `to=<seconds>` for a jump in it.
+//! `to=<seconds>` for a jump in it, or `stay=<seconds>` to keep listening and tell the loudness of
+//! every second.
 
 use larp_ma_radio::config;
 use larp_ma_radio::jukebox::Jukebox;
@@ -56,9 +57,13 @@ fn main() {
         Player::new(stations, NAME.to_owned(), jukebox, reception.clone(), scenes.clone(), board);
     let mut mixer = Mixer::new(RATE);
     let mut heard = Instant::now();
+    let mut tuned = None;
 
     for step in steps {
+        let stay = step.strip_prefix("stay=").map(|text| text.parse().expect("seconds"));
+        let listening = stay.map_or(LISTENING, Duration::from_secs);
         let station = match step.as_str() {
+            _ if stay.is_some() => tuned,
             "off" => None,
             "episode" => {
                 let episode = tape.shows()[0].episodes[0].track_list;
@@ -71,12 +76,13 @@ fn main() {
             }
             name => Some(names.iter().position(|known| known.starts_with(name)).expect("a name")),
         };
+        tuned = station;
         println!("--- {step}");
         let start = Instant::now();
         let mut first = None;
         let (mut energy, mut count) = (0.0, 0);
         let mut lines = None;
-        while first.map_or(start.elapsed() < MOST_WAIT, |at: Instant| at.elapsed() < LISTENING) {
+        while first.map_or(start.elapsed() < MOST_WAIT, |at: Instant| at.elapsed() < listening) {
             let car = CarRadio { station, powered: true, position: [0.0; 3] };
             let scene = Scene { seated: true, tuned: station, car: Some(car), ..Scene::default() };
             scenes.post(Instant::now(), scene);
@@ -103,6 +109,14 @@ fn main() {
                 energy += out.map(|sample| sample * sample).sum::<f32>();
                 count += BLOCK;
             }
+            if stay.is_some() && count >= RATE as usize {
+                println!(
+                    "{:6.2} s: {:.1} dB",
+                    start.elapsed().as_secs_f32(),
+                    decibels(energy, count)
+                );
+                (energy, count) = (0.0, 0);
+            }
             if song != lines {
                 let shown =
                     song.as_ref().map(|(_, song)| format!("{} / {}", song.title, song.artist));
@@ -116,7 +130,11 @@ fn main() {
             heard += Duration::from_secs(1) * BLOCK as u32 / RATE;
             std::thread::sleep(heard.saturating_duration_since(Instant::now()));
         }
-        let level = 10.0 * (energy / count.max(1) as f32 + 1e-12).log10();
+        let level = decibels(energy, count);
         println!("       level {level:.1} dB, episode at {:.1} s", tape.position());
     }
+}
+
+fn decibels(energy: f32, count: usize) -> f32 {
+    10.0 * (energy / count.max(1) as f32 + 1e-12).log10()
 }
