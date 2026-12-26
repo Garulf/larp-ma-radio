@@ -898,7 +898,6 @@ name = "larp-ma-radio"
 version = "0.1.0"
 dependencies = [
  "base64",
- "cpal",
  "curve25519-dalek 4.1.3",
  "image",
  "parking_lot",

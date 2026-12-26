@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the game's scripts ask the game about podcasts. Its own podcasts are all on one station.
-//! While an episode of ours is on, the game has nothing to play there, and the questions about the
-//! station are answered from the tape.
+//! While an episode of ours is on, the game plays the carrier's music there, whose sound is
+//! replaced, and the questions about the station are answered from the tape.
 
 use crate::hook::Original;
 use crate::script_call::{Call, Native, ask};
@@ -11,7 +11,7 @@ use larp_ma_radio::signatures::*;
 use larp_ma_radio::tape::Tape;
 use std::ffi::c_void;
 use std::sync::{Arc, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HMODULE;
 
 static TAPE: OnceLock<Arc<Tape>> = OnceLock::new();
@@ -45,14 +45,42 @@ pub fn attach(module: HMODULE, tape: Arc<Tape>) -> bool {
     hooked && TAPE.set(tape).is_ok()
 }
 
-/// Ends the game's own episode, which would go on under ours: only another one of the game's would
-/// take its place.
-pub fn end_the_games_episode() {
-    const NEARLY: f32 = 0.05;
-    if ask(&TRACK, &[STATION]) != 0 {
-        let length = f32::from_bits(ask(&LENGTH, &[STATION]));
-        ask(&JUMP, &[STATION, (length - NEARLY).max(0.0).to_bits()]);
+/// Whether the podcasts' station plays an episode of ours and not one of the game's.
+pub fn is_ours_on() -> bool {
+    TAPE.get().is_some_and(|tape| tape.on().is_some())
+}
+
+/// Keeps the carrier's music on under an episode of ours. Loading a save ends it, and it would end
+/// by itself after two hours.
+#[derive(Default)]
+pub struct CarrierKeeper {
+    last_step: Option<Instant>,
+}
+
+impl CarrierKeeper {
+    pub fn keep_on(&mut self, now: Instant) {
+        const PATIENCE: Duration = Duration::from_secs(3);
+        const NEARLY_OVER: f32 = 60.0;
+        const START: f32 = 0.0;
+        if self.last_step.is_some_and(|last| now - last < PATIENCE) {
+            return;
+        }
+        self.last_step = Some(now);
+        if ask(&TRACK, &[STATION]) != CARRIER_LIST {
+            return start_carrier();
+        }
+        let [length, position] =
+            [&LENGTH, &POSITION].map(|question| f32::from_bits(ask(question, &[STATION])));
+        if length > 0.0 && position > length - NEARLY_OVER {
+            ask(&JUMP, &[STATION, START.to_bits()]);
+        }
     }
+}
+
+fn start_carrier() {
+    const AS_FOR_ANY_EPISODE: u32 = 1;
+    const AT_ONCE: u32 = 1;
+    ask(&PLAY, &[STATION, CARRIER_LIST, AS_FOR_ANY_EPISODE, AT_ONCE]);
 }
 
 impl Call {
@@ -80,6 +108,9 @@ unsafe extern "system" fn play_episode(call: &Call) {
         let (episode, at_once) = (episode as u32, at_once as u32 != 0);
         let ours = if at_once { tape.play(episode, Instant::now()) } else { tape.then(episode) };
         if ours {
+            if at_once {
+                start_carrier();
+            }
             return;
         }
         if at_once {

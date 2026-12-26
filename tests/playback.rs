@@ -2,7 +2,6 @@
 //! The whole path from the radio in the game to sound, against a small server that does what Music
 //! Assistant does with the game's speaker.
 
-use larp_ma_radio::director::Target;
 use larp_ma_radio::jukebox::Jukebox;
 use larp_ma_radio::mix::Mixer;
 use larp_ma_radio::music_assistant::Server as Api;
@@ -23,8 +22,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const PATIENCE: Duration = Duration::from_secs(8);
-/// Well below the test tone in the cabin and beside the car, well above silence.
-const AUDIBLE: f32 = 0.015;
+/// Well below the test tone, well above silence.
+const AUDIBLE: i16 = 1000;
 const RATE: u32 = 48000;
 
 /// The stations of most tests, by their place.
@@ -177,6 +176,7 @@ struct Car {
     deck: SharedDeck,
     scene: Scene,
     mixer: Mixer,
+    paused: bool,
     log: Receiver<String>,
 }
 
@@ -198,8 +198,17 @@ impl Car {
         let player =
             Player::new(stations, name, jukebox, reception, scenes.clone(), Arc::clone(&deck));
         let mixer = Mixer::new(RATE);
-        let mut car =
-            Self { server, player, tape, scenes, deck, scene: Scene::default(), mixer, log };
+        let mut car = Self {
+            server,
+            player,
+            tape,
+            scenes,
+            deck,
+            scene: Scene::default(),
+            mixer,
+            paused: false,
+            log,
+        };
         car.scene.seated = true;
         car.tune(station);
         car
@@ -223,33 +232,35 @@ impl Car {
         self.scene.player = [metres, 0.0, 0.0];
     }
 
-    fn step(&mut self, volume: Option<f32>) -> Target {
+    fn step(&mut self) -> Option<usize> {
         self.scenes.post(Instant::now(), self.scene);
-        self.player.step(Instant::now(), volume);
-        self.deck.lock().unwrap().target
+        self.player.step(Instant::now(), self.paused);
+        self.deck.lock().unwrap().on_air
     }
 
     /// The loudest sample of the next hundredth of a second.
-    fn hear(&mut self, volume: Option<f32>) -> f32 {
-        let target = self.step(volume);
-        let mut out = [[0.0; 2]; 480];
-        let mut audio = self.server.reception.audio();
-        self.mixer.render(Instant::now(), &mut audio, target, &mut out);
-        out.iter().flatten().fold(0.0, |peak, sample| peak.max(sample.abs()))
+    fn hear(&mut self) -> i16 {
+        if self.step().is_none() {
+            return 0;
+        }
+        let level = self.deck.lock().unwrap().level;
+        let mut out = [0i16; 960];
+        self.mixer.fill(Instant::now(), &mut self.server.reception.audio(), level, &mut out);
+        out.iter().map(|sample| sample.saturating_abs()).max().unwrap()
     }
 
     fn wait_until_heard(&mut self) {
-        wait_for("music", || self.hear(Some(1.0)) > AUDIBLE);
+        wait_for("music", || self.hear() > AUDIBLE);
     }
 
-    fn wait_until_silent(&mut self, volume: Option<f32>) {
-        wait_for("silence", || self.hear(volume) == 0.0);
+    fn wait_until_silent(&mut self) {
+        wait_for("silence", || self.hear() == 0);
     }
 
     fn drive_for(&mut self, ms: u64) {
         let start = Instant::now();
         while start.elapsed() < Duration::from_millis(ms) {
-            self.hear(Some(1.0));
+            self.hear();
             thread::sleep(Duration::from_millis(10));
         }
     }
@@ -263,7 +274,7 @@ impl Car {
     fn wait_for_lines(&mut self, title: &str, artist: &str) {
         let expected = Some((title.to_owned(), artist.to_owned()));
         wait_for(title, || {
-            self.hear(Some(1.0));
+            self.hear();
             self.lines() == expected
         });
     }
@@ -298,10 +309,10 @@ fn a_playlist_that_was_left_goes_on_where_it_was() {
     let mut car = Car::on(VOID);
     car.wait_until_heard();
     car.tune_away();
-    car.wait_until_silent(Some(1.0));
+    car.wait_until_silent();
     assert!(car.server.is_playing(), "it is only stopped after a while");
     wait_for("the pause", || {
-        car.step(Some(1.0));
+        car.step();
         !car.server.is_playing()
     });
     car.tune(VOID);
@@ -333,7 +344,7 @@ fn a_station_near_the_selection_is_ready_when_it_is_reached() {
     car.drive_for(100);
     car.scene.nearby[0] = Some(VOID);
     wait_for("the playlist", || {
-        assert_eq!(car.hear(Some(1.0)), 0.0);
+        assert_eq!(car.hear(), 0);
         car.server.is_playing()
     });
     car.drive_for(100);
@@ -365,7 +376,7 @@ fn what_can_not_be_played_says_why_and_is_logged_once() {
     car.tune(MISSING);
     let problem = "Music Assistant: No such thing.";
     car.wait_for_lines("Can't be played", problem);
-    car.wait_until_silent(Some(1.0));
+    car.wait_until_silent();
     car.drive_for(1500);
     assert_eq!(car.server.asked(), ["play void", "play missing", "pause", "play missing"]);
     assert_eq!(car.log.try_iter().collect::<Vec<_>>(), [format!("{problem}; trying again")]);
@@ -383,7 +394,7 @@ fn a_speaker_that_connects_late_plays_by_itself() {
 
     car.server.queue.lock().unwrap().since = None;
     car.server.reception.disconnected();
-    car.wait_until_silent(Some(1.0));
+    car.wait_until_silent();
     car.server.reception.connected("key".to_owned());
     car.wait_until_heard();
     assert_eq!(car.server.asked(), ["play void", "go on"]);
@@ -395,13 +406,13 @@ fn music_carries_on_outside_and_stops_out_of_earshot() {
     car.wait_until_heard();
     car.get_out(3.0);
     for _ in 0..50 {
-        assert!(car.hear(Some(1.0)) > AUDIBLE, "still playing beside the car");
+        assert!(car.hear() > AUDIBLE, "still playing beside the car");
         thread::sleep(Duration::from_millis(10));
     }
     car.get_out(50.0);
-    car.wait_until_silent(Some(1.0));
+    car.wait_until_silent();
     wait_for("the station to be let go", || {
-        car.step(Some(1.0));
+        car.step();
         !car.server.is_playing()
     });
     car.get_out(3.0);
@@ -409,15 +420,15 @@ fn music_carries_on_outside_and_stops_out_of_earshot() {
 }
 
 #[test]
-fn pausing_the_game_or_turning_the_volume_down_is_silent() {
+fn pausing_the_game_or_muting_the_speaker_is_silent() {
     let mut car = Car::on(VOID);
     car.wait_until_heard();
-    car.wait_until_silent(None);
-    car.wait_until_heard();
-    car.wait_until_silent(Some(0.0));
+    car.paused = true;
+    car.wait_until_silent();
+    car.paused = false;
     car.wait_until_heard();
     car.server.reception.set_muted(true);
-    car.wait_until_silent(Some(1.0));
+    car.wait_until_silent();
 }
 
 #[test]
@@ -426,26 +437,16 @@ fn a_game_that_stops_reporting_goes_silent() {
     car.wait_until_heard();
     let start = Instant::now();
     car.scenes.post(start, car.scene);
-    let target_after = |car: &mut Car, ms| {
-        car.player.step(start + Duration::from_millis(ms), Some(1.0));
-        car.deck.lock().unwrap().target.left
+    let on_air_after = |car: &mut Car, ms| {
+        car.player.step(start + Duration::from_millis(ms), false);
+        car.deck.lock().unwrap().on_air
     };
-    assert_eq!(target_after(&mut car, 2400), 1.0);
-    assert_eq!(target_after(&mut car, 2600), 0.0);
+    assert_eq!(on_air_after(&mut car, 2400), Some(VOID));
+    assert_eq!(on_air_after(&mut car, 2600), None);
     car.get_out(3.0);
     car.scenes.post(start + Duration::from_millis(3000), car.scene);
-    assert!(target_after(&mut car, 3300) > 0.0);
-    assert_eq!(target_after(&mut car, 3500), 0.0);
-}
-
-#[test]
-fn speech_turns_the_music_down() {
-    let mut car = Car::on(VOID);
-    car.wait_until_heard();
-    let normal = car.step(Some(0.8)).left;
-    car.scene.speech = true;
-    let under_speech = car.step(Some(0.8)).left;
-    assert!(normal == 0.8 && under_speech < 0.5 * normal);
+    assert_eq!(on_air_after(&mut car, 3300), Some(VOID));
+    assert_eq!(on_air_after(&mut car, 3500), None);
 }
 
 #[test]
@@ -454,21 +455,19 @@ fn an_episode_plays_from_its_place_and_jumps_when_told() {
     car.tape.play(FIRST, Instant::now());
     car.wait_until_heard();
     wait_for("the position to move on", || {
-        car.hear(Some(1.0));
+        car.hear();
         car.tape.position() > 60.2
     });
     assert_eq!(car.server.asked(), ["play pod1", "seek 60"]);
 
     car.tape.go_to(300.0, Instant::now() + Duration::from_secs(5));
     assert_eq!(car.tape.position(), 300.0);
-    wait_for("the sound after the jump", || {
-        car.hear(Some(1.0)) > AUDIBLE && car.tape.position() > 300.0
-    });
+    wait_for("the sound after the jump", || car.hear() > AUDIBLE && car.tape.position() > 300.0);
     assert_eq!(car.server.asked(), ["seek 300"]);
 
     car.tape.play(SECOND, Instant::now());
     assert_eq!(car.tape.position(), 0.0);
-    wait_for("the next episode", || car.hear(Some(1.0)) > AUDIBLE && car.tape.position() > 60.0);
+    wait_for("the next episode", || car.hear() > AUDIBLE && car.tape.position() > 60.0);
     assert_eq!(car.server.asked(), ["play pod2", "seek 60"]);
 }
 
@@ -479,7 +478,7 @@ fn an_episode_goes_on_where_it_was_after_a_playlist() {
     car.wait_until_heard();
     car.tape.go_to(300.0, Instant::now() + Duration::from_secs(5));
     wait_for("some of it", || {
-        car.hear(Some(1.0));
+        car.hear();
         car.tape.position() > 301.0
     });
     car.tune(VOID);

@@ -8,8 +8,6 @@ pub mod http;
 pub mod jukebox;
 pub mod mix;
 pub mod music_assistant;
-#[cfg(windows)]
-pub mod output;
 pub mod player;
 pub mod podcast_page;
 pub mod podcasts;
@@ -21,5 +19,6 @@ pub mod song;
 pub mod speaker;
 pub mod station;
 pub mod tape;
+pub mod taps;
 pub mod tiles;
 pub mod wheel_window;

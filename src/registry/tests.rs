@@ -9,13 +9,15 @@ const UNLOCKED: u64 = MANAGER + 0x964;
 const WKTT: u32 = 0x8aa1_5692;
 const TEMPLATE: u32 = 0xc774_fde1;
 const TEMPLATE_SLOT: usize = 60;
+const CARRIER: u32 = 0x2d31_ab60;
+const CARRIER_SLOT: usize = 13;
 const FIRST: NewStation = NewStation { key: 0x4d41_5231 };
 const SECOND: NewStation = NewStation { key: 0x4d41_5232 };
 
 struct FakeGame {
     regions: BTreeMap<u64, Vec<u8>>,
     tuned: u32,
-    built: Vec<[u8; 80]>,
+    built: Vec<Descriptor>,
     writes: usize,
     failing_write: Option<usize>,
 }
@@ -24,8 +26,8 @@ fn stock_station(slot: usize) -> u64 {
     0x2000_0000 + slot as u64 * 0x1000
 }
 
-fn descriptor(key: u32, flags: u32, order: u32, tracks: u32) -> [u8; 80] {
-    let mut d = [0u8; 80];
+fn descriptor(key: u32, flags: u32, order: u32, tracks: u32) -> Descriptor {
+    let mut d = [0u8; size_of::<Descriptor>()];
     d[0] = 0x10;
     d[1..5].copy_from_slice(&flags.to_le_bytes());
     d[8..12].copy_from_slice(&key.to_le_bytes());
@@ -48,6 +50,7 @@ impl FakeGame {
             let d = match slot {
                 20 => descriptor(WKTT, 0x101, 22000, 9),
                 TEMPLATE_SLOT => descriptor(TEMPLATE, 0x111, order, 0),
+                CARRIER_SLOT => descriptor(CARRIER, 0x101, order, 1),
                 s if s < unlocked => descriptor(1000 + s as u32, 0x101, order, 9),
                 s => descriptor(1000 + s as u32, 0x105, order, 9),
             };
@@ -57,7 +60,7 @@ impl FakeGame {
         game
     }
 
-    fn place_station(&mut self, station: u64, d: [u8; 80]) {
+    fn place_station(&mut self, station: u64, d: Descriptor) {
         let data = station + 0x800;
         let mut body = vec![0; 0x660];
         body[0x360..0x368].copy_from_slice(&data.to_le_bytes());
@@ -138,7 +141,7 @@ impl Game for FakeGame {
         Some(self.tuned)
     }
 
-    fn build_station(&mut self, d: [u8; 80]) -> Option<u64> {
+    fn build_station(&mut self, d: Descriptor) -> Option<u64> {
         let station = 0x5000_0000 + self.built.len() as u64 * 0x1000;
         self.built.push(d);
         self.place_station(station, d);
@@ -189,17 +192,32 @@ fn insertion_follows_every_unlocked_station() {
 }
 
 #[test]
-fn new_descriptor_is_the_silent_template_as_a_broadcast() {
+fn new_stations_are_broadcasts_with_the_carriers_music() {
     let mut game = FakeGame::new(22);
     let highest_unlocked_order = 23_000;
+    let (list, others) = ([7; 12], [9; 16]);
+    let template = stock_station(TEMPLATE_SLOT) + 0x800;
+    game.poke(template + 0x10, &(-2.0f32).to_le_bytes());
+    game.poke(template + 0x40, &others);
+    game.poke(stock_station(CARRIER_SLOT) + 0x840, &list);
     Registry::default().ensure(&mut game, &[FIRST, SECOND]).unwrap();
-    assert_eq!(
-        game.built,
-        [
-            descriptor(FIRST.key, 0x101, highest_unlocked_order + 1000, 0),
-            descriptor(SECOND.key, 0x101, highest_unlocked_order + 2000, 0),
-        ]
-    );
+    let expected = |station: NewStation, order: u32| {
+        let mut d = descriptor(station.key, 0x101, highest_unlocked_order + order, 1);
+        d[0x40..0x4c].copy_from_slice(&list);
+        d[0x4c..0x5c].copy_from_slice(&others);
+        d
+    };
+    assert_eq!(game.built, [expected(FIRST, 1000), expected(SECOND, 2000)]);
+}
+
+#[test]
+fn stations_are_found_by_their_key() {
+    let mut game = FakeGame::new(22);
+    let mut registry = Registry::default();
+    registry.ensure(&mut game, &[FIRST, SECOND]).unwrap();
+    assert_eq!(find(&game, SECOND.key), Some(registry.stations()[1]));
+    assert_eq!(find(&game, CARRIER), Some(stock_station(CARRIER_SLOT)));
+    assert_eq!(find(&game, 1), None);
 }
 
 #[test]
@@ -293,6 +311,13 @@ fn missing_template_is_refused() {
     let mut game = FakeGame::new(22);
     game.place_station(stock_station(TEMPLATE_SLOT), descriptor(7, 0x111, 62000, 0));
     assert_refused_untouched(game, Refusal::NoTemplate);
+}
+
+#[test]
+fn missing_carrier_is_refused() {
+    let mut game = FakeGame::new(22);
+    game.place_station(stock_station(CARRIER_SLOT), descriptor(CARRIER, 0x101, 15000, 2));
+    assert_refused_untouched(game, Refusal::NoCarrier);
 }
 
 #[test]

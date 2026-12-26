@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Follows the game and keeps the right station playing. Nothing here runs on a game thread.
 
-use crate::director::{Director, Target};
+use crate::director::Director;
 use crate::jukebox::{Jukebox, Media, Status, Wish};
 use crate::reception::Reception;
 use crate::scene::Scene;
@@ -17,7 +17,6 @@ const STALE_IN_THE_EARS: Duration = Duration::from_millis(2500);
 /// How long the selection must rest beside a station before it is started ahead. A wrong guess
 /// holds up the right one, since the server does one thing after the other.
 const REST: Duration = Duration::from_millis(300);
-const UNDER_SPEECH: f32 = 0.48;
 
 /// The latest look at the game, handed over by the script.
 #[derive(Clone, Default)]
@@ -36,10 +35,13 @@ impl SceneBoard {
     }
 }
 
-/// What the sound output should be playing right now.
+/// What should be playing right now.
 #[derive(Default)]
 pub struct Deck {
-    pub target: Target,
+    /// The station that has the sound, unless none has.
+    pub on_air: Option<usize>,
+    /// How far Music Assistant has turned it up.
+    pub level: f32,
     /// The station that is on and its song.
     pub song: Option<(usize, Song)>,
 }
@@ -82,12 +84,11 @@ impl Player {
         }
     }
 
-    /// `volume` is the game's radio volume, or none while the game is paused.
-    pub fn step(&mut self, now: Instant, volume: Option<f32>) {
-        let scene = self.scenes.fresh(now).filter(|_| volume.is_some());
+    pub fn step(&mut self, now: Instant, paused: bool) {
+        let scene = self.scenes.fresh(now).filter(|_| !paused);
         let heard = scene.and_then(|scene| scene.audible());
-        let is_ready = heard.is_some_and(|heard| self.is_on(heard.station));
-        let (station, target) = self.director.step(now, heard, is_ready);
+        let is_ready = heard.is_some_and(|heard| self.is_on(heard));
+        let (station, is_heard) = self.director.step(now, heard, is_ready);
         if self.last_station != station {
             self.last_station = station;
             if let Some(tape) = self.tape_of(station) {
@@ -102,19 +103,13 @@ impl Player {
 
         let status = media.as_ref().map(|media| self.jukebox.status(media));
         let is_on = status == Some(Status::On);
-        if is_on && heard.map(|heard| heard.station) == station {
+        if is_on && heard == station {
             self.note_episode(now, station, media.as_ref());
         }
-        let level = volume.unwrap_or(0.0)
-            * scene.map_or(1.0, |scene| ducking(&scene))
-            * if is_on { self.reception.level() } else { 0.0 };
         *self.deck.lock().unwrap() = Deck {
+            on_air: station.filter(|_| is_heard && is_on),
+            level: self.reception.level(),
             song: station.zip(status.and_then(|status| self.song(status))),
-            target: Target {
-                left: target.left * level,
-                right: target.right * level,
-                sound: target.sound,
-            },
         };
     }
 
@@ -157,8 +152,4 @@ impl Player {
             Status::Failed(problem) => Song::new("Can't be played", &problem),
         }
     }
-}
-
-fn ducking(scene: &Scene) -> f32 {
-    if scene.speech { UNDER_SPEECH } else { 1.0 }
 }

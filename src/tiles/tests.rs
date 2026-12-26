@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use crate::registry::Descriptor;
 use std::collections::BTreeMap;
 
 const MANAGER: u64 = 0x1000;
@@ -111,7 +112,7 @@ impl Game for FakeGame {
         None
     }
 
-    fn build_station(&mut self, _: [u8; 80]) -> Option<u64> {
+    fn build_station(&mut self, _: Descriptor) -> Option<u64> {
         None
     }
 }

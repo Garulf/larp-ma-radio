@@ -27,6 +27,3 @@ parking_lot = "0.12"
 sendspin = { git = "https://github.com/Sendspin/sendspin-rs", rev = "18dc94f908b044e17bebaf0d96bbbbf1a5b43a9b" }
 serde_json = "1"
 tokio = { version = "1.52", features = ["rt", "macros"] }
-
-[target.'cfg(windows)'.dependencies]
-cpal = "0.18.2"

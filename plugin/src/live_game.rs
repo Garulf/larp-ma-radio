@@ -4,7 +4,7 @@
 use crate::radios::{NearbyRadios, radio_of};
 use crate::wheel_slots;
 use larp_ma_radio::approach::{Browsing, GamePace, nearby};
-use larp_ma_radio::registry::Game;
+use larp_ma_radio::registry::{Descriptor, Game};
 use larp_ma_radio::scene::{CarRadio, Portable, Scene};
 use larp_ma_radio::signatures::*;
 use std::ffi::c_void;
@@ -24,21 +24,14 @@ const IS_PED_SITTING_IN_ANY_VEHICLE: u64 = 0x1246_0107_7D95_5A79;
 const DOES_PLAYER_VEH_HAVE_RADIO: u64 = 0x0045_375E_EF69_681D;
 const DOES_ENTITY_EXIST: u64 = 0xD1F0_E988_2BD4_2914;
 const IS_RADIO_RETUNING: u64 = 0xB5DE_B19A_5EAE_58C6;
-const IS_ANY_CONVERSATION_PLAYING: u64 = 0x0FE6_A190_5D35_3621;
 
 type LockRoutine = unsafe extern "system" fn(*mut c_void);
 type Allocate = unsafe extern "system" fn(usize) -> *mut c_void;
-type Construct = unsafe extern "system" fn(*mut c_void, *const [u8; 80]) -> *mut c_void;
+type Construct = unsafe extern "system" fn(*mut c_void, *const Descriptor) -> *mut c_void;
 type Initialize = unsafe extern "system" fn(*mut c_void);
 type EntityFromHandle = unsafe extern "system" fn(*const [u64; 2]) -> u64;
 type ReceiverOfEntity = unsafe extern "system" fn(u64) -> u64;
 type CanPlay = unsafe extern "system" fn(u64) -> u8;
-type CameraFrame = unsafe extern "system" fn(*mut Camera);
-
-/// The camera's right, forward and up directions and its position, four numbers each.
-#[repr(C, align(16))]
-#[derive(Default)]
-struct Camera([[f32; 4]; 4]);
 
 pub struct LiveGame {
     base: u64,
@@ -129,7 +122,6 @@ impl LiveGame {
         self.on_air.extend(
             around.iter().filter_map(|(object, radio)| Some((*object, station_of(radio.key)?))),
         );
-        let camera = self.camera();
         let (selected, tuned) = self.tuned_station();
         let selected = selected as usize;
         let now = Instant::now();
@@ -144,9 +136,6 @@ impl LiveGame {
             headphones,
             portable,
             player,
-            camera: xyz(camera.0[3]),
-            camera_right: xyz(camera.0[0]),
-            speech: flag(IS_ANY_CONVERSATION_PLAYING, &[&false]),
             nearby: if browsing { nearby(selected, ring, ours) } else { Default::default() },
         })
     }
@@ -171,17 +160,6 @@ impl LiveGame {
             Some((key, enabled == 1 && can_play(entity) != 0))
         }
     }
-
-    fn camera(&self) -> Camera {
-        let _lock = self.lock_radio();
-        let mut camera = Camera::default();
-        // SAFETY: `attach` checked the code, which fills in 64 aligned bytes.
-        unsafe {
-            let frame: CameraFrame = std::mem::transmute(self.base + CAMERA_FRAME);
-            frame(&mut camera);
-        }
-        camera
-    }
 }
 
 /// A yes or no answer from the game, which only sets the lowest byte.
@@ -195,10 +173,6 @@ fn place_of(entity: Entity) -> [f32; 3] {
     [place.x, place.y, place.z]
 }
 
-fn xyz([x, y, z, _]: [f32; 4]) -> [f32; 3] {
-    [x, y, z]
-}
-
 /// The parts of the game's state that any thread may read, also while scripts stand still.
 #[derive(Clone, Copy)]
 pub struct Settings {
@@ -206,14 +180,9 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// The radio volume from 0 to 1, or none while the game or the map is paused.
-    pub fn radio_volume(&self) -> Option<f32> {
-        if self.paused()? {
-            return None;
-        }
-        let radio = u32::from_le_bytes(read_array(self.base + RADIO_VOLUME)?);
-        let master = u32::from_le_bytes(read_array(self.base + MASTER_VOLUME)?);
-        (radio <= 10 && master <= 10).then_some(radio as f32 * master as f32 * 0.01)
+    /// Whether the game or the map is paused. If that can't be told, nothing should play on.
+    pub fn is_paused(&self) -> bool {
+        self.paused().unwrap_or(true)
     }
 
     fn paused(&self) -> Option<bool> {
@@ -312,9 +281,9 @@ impl Game for LiveGame {
         u32::try_from(AUDIO::GET_PLAYER_RADIO_STATION_INDEX()).ok()
     }
 
-    fn build_station(&mut self, descriptor: [u8; 80]) -> Option<u64> {
+    fn build_station(&mut self, descriptor: Descriptor) -> Option<u64> {
         let station = self.allocate(STATION_SIZE)?;
-        let descriptor: &'static [u8; 80] = Box::leak(Box::new(descriptor));
+        let descriptor: &'static Descriptor = Box::leak(Box::new(descriptor));
         // SAFETY: `attach` checked the code of both functions, and `station` is as large as the game
         // makes one. The game keeps the descriptor's address, so it lives until the process ends.
         unsafe {

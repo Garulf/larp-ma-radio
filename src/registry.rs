@@ -24,9 +24,13 @@ pub enum Refusal {
     UnexpectedTotal(u32),
     UnexpectedStation(&'static str),
     NoTemplate,
+    NoCarrier,
     EngineFailed(&'static str),
     WriteFailed { restored: bool },
 }
+
+/// What the game knows of a station. After its track lists come other lists, so its size varies.
+pub type Descriptor = [u8; 0xa0];
 
 pub trait Game {
     fn read(&self, address: u64, out: &mut [u8]) -> bool;
@@ -36,7 +40,7 @@ pub trait Game {
     fn manager(&self) -> Option<u64>;
     fn tuned_index(&mut self) -> Option<u32>;
     /// Allocates, constructs and initializes a station from a descriptor that is never freed.
-    fn build_station(&mut self, descriptor: [u8; 80]) -> Option<u64>;
+    fn build_station(&mut self, descriptor: Descriptor) -> Option<u64>;
 }
 
 const TABLE: u64 = 0x40;
@@ -47,7 +51,15 @@ const DESCRIPTOR_TYPE: u8 = 0x10;
 const CATEGORY_MASK: u32 = 0x3c;
 const WKTT_KEY: u32 = 0x8aa1_5692;
 const WKTT_ORDER: u32 = 22000;
+/// A station without any track list.
 const TEMPLATE_KEY: u32 = 0xc774_fde1;
+/// A station with a single list of nothing but music, which goes on for two hours. The game plays
+/// it on our stations too, where its sound is replaced.
+const CARRIER_KEY: u32 = 0x2d31_ab60;
+const LEVEL: usize = 0x10;
+const LIST_COUNT: usize = 0x3c;
+const LISTS: usize = 0x40;
+const LIST_SIZE: usize = 12;
 const ORDER_STEP: u32 = 1000;
 const MIN_UNLOCKED: usize = 22;
 /// The game may keep pointers to stations it dropped, so they are never freed. This bounds them.
@@ -68,7 +80,8 @@ struct Snapshot {
 }
 
 struct Survey {
-    template: [u8; 80],
+    template: Descriptor,
+    carrier: [u8; LIST_SIZE],
     highest_order: u32,
 }
 
@@ -103,6 +116,11 @@ impl Registry {
         Ok(Outcome::Added)
     }
 
+    /// Where our stations are, in the wanted order.
+    pub fn stations(&self) -> &[u64] {
+        &self.stations
+    }
+
     fn is_present(&self, table: &Snapshot) -> bool {
         let unlocked = &table.slots[..table.unlocked as usize];
         table.total as usize == STOCK_COUNT + self.stations.len()
@@ -127,7 +145,7 @@ impl Registry {
         for station in wanted {
             order = order.checked_add(ORDER_STEP).ok_or(Refusal::UnexpectedStation("order"))?;
             let built = game
-                .build_station(broadcast(survey.template, station.key, order))
+                .build_station(broadcast(survey, station.key, order))
                 .ok_or(Refusal::EngineFailed("station not built"))?;
             stations.push(built);
         }
@@ -135,13 +153,26 @@ impl Registry {
     }
 }
 
-fn broadcast(template: [u8; 80], key: u32, order: u32) -> [u8; 80] {
-    let mut descriptor = template;
-    let flags = u32_at(&template, 1) & !CATEGORY_MASK;
+fn broadcast(survey: &Survey, key: u32, order: u32) -> Descriptor {
+    let mut descriptor = survey.template;
+    let flags = u32_at(&descriptor, 1) & !CATEGORY_MASK;
     descriptor[1..5].copy_from_slice(&flags.to_le_bytes());
     descriptor[8..12].copy_from_slice(&key.to_le_bytes());
     descriptor[12..16].copy_from_slice(&order.to_le_bytes());
+    descriptor[LEVEL..LEVEL + 4].fill(0);
+    descriptor[LIST_COUNT..LISTS].copy_from_slice(&1u32.to_le_bytes());
+    descriptor.copy_within(LISTS..size_of::<Descriptor>() - LIST_SIZE, LISTS + LIST_SIZE);
+    descriptor[LISTS..LISTS + LIST_SIZE].copy_from_slice(&survey.carrier);
     descriptor
+}
+
+/// The station with this key, also one of the game's.
+pub fn find(game: &dyn Game, key: u32) -> Option<u64> {
+    let table = snapshot(game).ok()??;
+    let has_key = |station: &u64| {
+        read_descriptor(game, *station).is_some_and(|descriptor| u32_at(&descriptor, 8) == key)
+    };
+    table.slots.into_iter().find(has_key)
 }
 
 fn snapshot(game: &dyn Game) -> Result<Option<Snapshot>, Refusal> {
@@ -166,6 +197,7 @@ fn snapshot(game: &dyn Game) -> Result<Option<Snapshot>, Refusal> {
 
 fn survey(game: &dyn Game, table: &Snapshot) -> Result<Survey, Refusal> {
     let mut template = None;
+    let mut carrier = None;
     let mut wktt = 0;
     let mut broadcasts = 0;
     let mut highest_order = 0;
@@ -181,8 +213,12 @@ fn survey(game: &dyn Game, table: &Snapshot) -> Result<Survey, Refusal> {
             broadcasts += usize::from(u32_at(&descriptor, 1) & CATEGORY_MASK == 0);
             highest_order = highest_order.max(order);
         }
-        if key == TEMPLATE_KEY && u32_at(&descriptor, 0x3c) == 0 {
-            template = Some(descriptor);
+        match (key, u32_at(&descriptor, LIST_COUNT)) {
+            (TEMPLATE_KEY, 0) => template = Some(descriptor),
+            (CARRIER_KEY, 1) => {
+                carrier = descriptor[LISTS..LISTS + LIST_SIZE].first_chunk().copied();
+            }
+            _ => {}
         }
     }
     if wktt != 1 {
@@ -192,7 +228,8 @@ fn survey(game: &dyn Game, table: &Snapshot) -> Result<Survey, Refusal> {
         return Err(Refusal::UnexpectedStation("broadcast count"));
     }
     let template = template.ok_or(Refusal::NoTemplate)?;
-    Ok(Survey { template, highest_order })
+    let carrier = carrier.ok_or(Refusal::NoCarrier)?;
+    Ok(Survey { template, carrier, highest_order })
 }
 
 fn publish(game: &mut dyn Game, before: &Snapshot, stations: &[u64]) -> Result<(), Refusal> {
@@ -223,9 +260,9 @@ fn publish(game: &mut dyn Game, before: &Snapshot, stations: &[u64]) -> Result<(
     Err(Refusal::WriteFailed { restored: restored.iter().all(|ok| *ok) })
 }
 
-fn read_descriptor(game: &dyn Game, station: u64) -> Option<[u8; 80]> {
+fn read_descriptor(game: &dyn Game, station: u64) -> Option<Descriptor> {
     let mut address = [0; 8];
-    let mut descriptor = [0; 80];
+    let mut descriptor = [0; size_of::<Descriptor>()];
     (station != 0
         && game.read(station + STATION_DESCRIPTOR, &mut address)
         && game.read(u64::from_le_bytes(address), &mut descriptor))
@@ -237,7 +274,7 @@ fn read_u32(game: &dyn Game, address: u64) -> Option<u32> {
     game.read(address, &mut bytes).then(|| u32::from_le_bytes(bytes))
 }
 
-fn u32_at(descriptor: &[u8; 80], at: usize) -> u32 {
+fn u32_at(descriptor: &Descriptor, at: usize) -> u32 {
     u32::from_le_bytes(descriptor[at..at + 4].try_into().expect("4 bytes"))
 }
 

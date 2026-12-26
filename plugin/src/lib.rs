@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #[cfg(windows)]
+mod carrier;
+#[cfg(windows)]
 mod hook;
 #[cfg(windows)]
 mod live_game;

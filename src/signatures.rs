@@ -18,11 +18,8 @@ pub const RADIO_STATION_OF: u64 = 0x4c0_8790;
 pub const RADIO_VOLUME_OF: u64 = 0x4c0_8830;
 pub const RADIO_IS_ON: u64 = 0x58c_bd30;
 pub const CAR_RADIO_CAN_PLAY: u64 = 0x512_35f0;
-pub const CAMERA_FRAME: u64 = 0x520_bd90;
 pub const APP_MANAGER_POINTER: u64 = 0x999_abd8;
 pub const APP_STATE_GETTER: u64 = 0x4df_8430;
-pub const RADIO_VOLUME: u64 = 0x9f1_5e98;
-pub const MASTER_VOLUME: u64 = 0x9f1_5eac;
 /// Where the scripts' memory is, and its size.
 pub const ALL_OBJECTS: u64 = 0xabc_e1e8;
 pub const ALL_OBJECTS_SIZE: u64 = 0x100_0000;
@@ -73,6 +70,13 @@ pub const TUNE: Function = function(0x4bf_8a80, 0x5657_4883_ec38_8379_1000_4889_
 pub const FIELD_CHANGED: Function = function(0x44c_c950, 0x5657_4883_ec28_8379_1000_4889_ce78_2b48);
 /// The data of the page with the wheel.
 pub const WHEEL_PAGE: u64 = 0xaae9_639c;
+/// The game hands the next piece of a sound to a decoder, and takes what is decoded of it.
+pub const SUBMIT_PIECE: Function = function(0x52d_ca40, 0x4157_4156_4155_4154_5657_5553_4883_ec58);
+pub const READ_SAMPLES: Function = function(0x4da_d0c0, 0x5657_4883_ec28_488b_014c_8d0d_60e8_1501);
+/// Points to the places in memory that sounds are loaded into.
+pub const SOUND_SLOTS: u64 = 0xa92_46e8;
+/// What such a place starts with if sounds stream through it.
+pub const STREAMING_SLOT: u64 = 0x65f_45a0;
 /// The rest is for podcasts.
 /// The first two are the game's side of its scripts: making an object and finding a method.
 pub const NEW_OBJECT: Function = function(0x7c_d470, 0x5657_5348_83ec_3048_8d5c_2428_4889_ce48);
@@ -82,6 +86,8 @@ pub const NEW_ARRAY: Function = function(0x51a_42f0, 0x4156_5657_5348_83ec_488b_
 pub const TAKE_MEMORY: Function = function(0x4f6_7510, 0x4157_4156_4155_4154_5657_5348_83ec_308b);
 /// The rest are called by the scripts themselves, each with a pointer to a `Call`.
 pub const PLAY_EPISODE: Function = function(0x4bf_0ed0, 0x5657_4883_ec28_8379_1000_4889_ce78_3a48);
+/// The key of the list of nothing but music that the carrier is the only station to play.
+pub const CARRIER_LIST: u32 = 0x0817_03a1;
 pub const IS_MISSING: Function = function(0x4bf_66f0, 0x5657_4883_ec28_8379_1000_4889_ce78_3448);
 pub const CURRENT_TRACK: Function = function(0x4bf_3d20, 0x5657_5348_83ec_3083_7910_0048_89ce_7843);
 pub const TRACK_LENGTH: Function = function(0x4bf_3cc0, 0x5657_4883_ec28_8379_1000_4889_ce78_3a48);
@@ -93,7 +99,7 @@ const STATION_APPEND: u64 = 0x198_43c9;
 const UNLOCKED_QUERY: u64 = 0x4c0_8390;
 const STATION_LOOKUP: u64 = 0x533_5960;
 
-const SIGNATURES: [(&str, u64, &[u8]); 26] = [
+const SIGNATURES: [(&str, u64, &[u8]); 24] = [
     (
         "lock enter",
         LOCK_ENTER,
@@ -192,32 +198,6 @@ const SIGNATURES: [(&str, u64, &[u8]); 26] = [
         0x512_3651,
         &[0x8b, 0x80, 0x00, 0x02, 0x00, 0x00, 0x85, 0xc0, 0x0f, 0x45, 0xf8],
     ),
-    (
-        "camera frame",
-        CAMERA_FRAME,
-        &[
-            0xc5, 0xf9, 0x6f, 0x15, 0xd8, 0x11, 0xe2, 0x04, 0xc5, 0xfc, 0x10, 0x05, 0xb0, 0x11,
-            0xe2, 0x04, 0xc5, 0xfc, 0x10, 0x1d, 0x98, 0x11, 0xe2, 0x04,
-        ],
-    ),
-    (
-        "volume scaling",
-        0x53a_58c0,
-        &[
-            0x89, 0xc8, 0x48, 0x8d, 0x15, 0xcb, 0x05, 0xb7, 0x04, 0x8b, 0x04, 0x82, 0xc4, 0xe1,
-            0xfa, 0x2a, 0xc0, 0xc5, 0xfa, 0x59, 0x05, 0x07, 0x61, 0xdb, 0x00, 0x8b, 0x05, 0xcd,
-            0x05, 0xb7, 0x04, 0xc4, 0xe1, 0xf2, 0x2a, 0xc8, 0xc5, 0xfa, 0x59, 0xc1, 0xc3,
-        ],
-    ),
-    (
-        "volume settings",
-        0x57f_9a25,
-        &[
-            0x8b, 0x42, 0x34, 0x48, 0x89, 0xd6, 0x89, 0x05, 0x63, 0xc4, 0x71, 0x04, 0xc4, 0xe3,
-            0x79, 0x04, 0x42, 0x38, 0x27, 0xc5, 0xf8, 0x11, 0x05, 0x58, 0xc4, 0x71, 0x04, 0x8b,
-            0x42, 0x30, 0x89, 0x05, 0x63, 0xc4, 0x71, 0x04,
-        ],
-    ),
     ("app lookup", 0x6_e640, &[0x56, 0x66, 0x85, 0xd2, 0x74, 0x57, 0x0f, 0xb7, 0xd2]),
     ("app manager", 0x4ec_8b50, &[0x48, 0x8b, 0x05, 0x81, 0x20, 0xad, 0x04, 0xc3]),
     ("app state", APP_STATE_GETTER, &[0x48, 0x8d, 0x41, 0x18, 0xc3]),
@@ -230,6 +210,14 @@ const SIGNATURES: [(&str, u64, &[u8]); 26] = [
         "pause query",
         0x119_a7b6,
         &[0x0f, 0xb7, 0x50, 0x28, 0x48, 0x8b, 0x48, 0x20, 0x41, 0xb8, 0xd2, 0x6a, 0xc4, 0x01],
+    ),
+    (
+        "sound slot lookup",
+        0x4f1_31b0,
+        &[
+            0x66, 0x83, 0xf9, 0xff, 0x74, 0x13, 0x48, 0x0f, 0xbf, 0xc1, 0x48, 0x69, 0xc0, 0x68,
+            0x08, 0, 0, 0x48, 0x03, 0x05, 0x20, 0x15, 0xa1, 0x05, 0xc3,
+        ],
     ),
 ];
 

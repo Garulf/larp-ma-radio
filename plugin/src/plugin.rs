@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use crate::live_game::{LiveGame, Settings};
 use crate::now_playing::NowPlaying;
-use crate::{pictures, podcast_calls, podcast_list, wheel_look, wheel_slots};
+use crate::podcast_calls::CarrierKeeper;
+use crate::{carrier, pictures, podcast_calls, podcast_list, wheel_look, wheel_slots};
 use larp_ma_radio::config::{self, Config, KEY_FILE, TOKEN_FILE};
 use larp_ma_radio::jukebox::Jukebox;
 use larp_ma_radio::music_assistant::Server;
-use larp_ma_radio::output;
 use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
 use larp_ma_radio::podcasts;
 use larp_ma_radio::reception::Reception;
-use larp_ma_radio::registry::{NewStation, Outcome, Registry};
+use larp_ma_radio::registry::{self, NewStation, Outcome, Registry};
 use larp_ma_radio::speaker::Speaker;
 use larp_ma_radio::station::{Station, left_out, playlist_stations};
 use larp_ma_radio::tape::Tape;
@@ -76,14 +76,13 @@ fn run() {
     }
     stations.extend(tape.clone().map(Station::podcasts));
     let jukebox = Jukebox::start(server, reception.clone(), Sender::clone(&say));
+    if !carrier::attach(module, SharedDeck::clone(&deck), reception.clone()) {
+        return log("the game's sound code differs; nothing was changed");
+    }
     let board = SharedDeck::clone(&deck);
-    let player = Player::new(stations, name, jukebox, reception.clone(), scenes.clone(), board);
+    let player = Player::new(stations, name, jukebox, reception, scenes.clone(), board);
     let settings = game.settings();
     std::thread::spawn(move || follow_game(player, settings));
-    std::thread::spawn({
-        let (deck, say) = (SharedDeck::clone(&deck), Sender::clone(&say));
-        move || output::run(deck, reception, say)
-    });
     let mut now_playing = NowPlaying::attach(module);
     if now_playing.is_none() {
         log("song titles can't be shown: the game's code differs");
@@ -97,6 +96,7 @@ fn run() {
         }
     }
     let mut watcher = TableWatcher { tiles, ..TableWatcher::default() };
+    let mut podcasts_carrier = CarrierKeeper::default();
     for look in 0u32.. {
         messages.try_iter().for_each(|message| log(&message));
         if look % LOOKS_PER_TABLE_CHECK == 0
@@ -107,7 +107,7 @@ fn run() {
         if watcher.ready() {
             let episode_is_on = tape.as_ref().is_some_and(|tape| tape.on().is_some());
             if episode_is_on {
-                podcast_calls::end_the_games_episode();
+                podcasts_carrier.keep_on(Instant::now());
             }
             let station_of = |key| match key {
                 podcasts::STATION => episode_is_on.then_some(keys.len()),
@@ -153,6 +153,7 @@ impl TableWatcher {
             }
         }
         let outcome = result.map_err(|refusal| format!("{refusal:?}"))?;
+        carrier::stations_are(self.registry.stations(), registry::find(game, podcasts::STATION));
         if self.last_outcome != Some(outcome) {
             log(&format!("{outcome:?}, {} stations unlocked", game.unlocked_count()));
             self.last_outcome = Some(outcome);
@@ -167,7 +168,7 @@ impl TableWatcher {
 
 fn follow_game(mut player: Player, settings: Settings) {
     loop {
-        player.step(Instant::now(), settings.radio_volume());
+        player.step(Instant::now(), settings.is_paused());
         std::thread::sleep(PLAYER_INTERVAL);
     }
 }

@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 const RATE: u32 = 48000;
 const BLOCK: usize = 480;
+const FULL: f32 = i16::MAX as f32;
 const NAME: &str = "GTA VI";
 const AUDIBLE: f32 = 0.002;
 const MOST_WAIT: Duration = Duration::from_secs(40);
@@ -79,18 +80,19 @@ fn main() {
             let car = CarRadio { station, powered: true, position: [0.0; 3] };
             let scene = Scene { seated: true, tuned: station, car: Some(car), ..Scene::default() };
             scenes.post(Instant::now(), scene);
-            player.step(Instant::now(), Some(1.0));
-            let (target, song) = {
+            player.step(Instant::now(), false);
+            let (level, song) = {
                 let deck = deck.lock().unwrap();
-                (deck.target, deck.song.clone())
+                (deck.on_air.map_or(0.0, |_| deck.level), deck.song.clone())
             };
-            let mut out = [[0.0; 2]; BLOCK];
-            mixer.render(heard, &mut reception.audio(), target, &mut out);
+            let mut samples = [0; 2 * BLOCK];
+            mixer.fill(heard, &mut reception.audio(), level, &mut samples);
+            let out = samples.as_chunks::<2>().0.iter().map(|[left, _]| f32::from(*left) / FULL);
             let is_on = song.as_ref().is_some_and(|(_, song)| song.title != "Tuning in");
             if station.is_some()
                 && is_on
                 && start.elapsed() > Duration::from_millis(500)
-                && out.iter().any(|frame| frame[0].abs() > AUDIBLE)
+                && out.clone().any(|sample| sample.abs() > AUDIBLE)
             {
                 first = first.or_else(|| {
                     println!("{:6.2} s: sound", start.elapsed().as_secs_f32());
@@ -98,8 +100,8 @@ fn main() {
                 });
             }
             if first.is_some() {
-                energy += out.iter().map(|frame| frame[0] * frame[0]).sum::<f32>();
-                count += out.len();
+                energy += out.map(|sample| sample * sample).sum::<f32>();
+                count += BLOCK;
             }
             if song != lines {
                 let shown =
