@@ -477,6 +477,19 @@ fn a_speaker_that_connects_late_plays_by_itself() {
 }
 
 #[test]
+fn a_server_that_restarts_and_forgets_the_queue_gets_it_again() {
+    let mut car = Car::on(VOID);
+    car.wait_until_heard();
+    car.server.reception.disconnected();
+    *car.server.queue.lock().unwrap() = Queue::default();
+    car.wait_until_silent();
+    car.server.reception.connected("key".to_owned());
+    car.wait_until_heard();
+    let asked = ["songs of void", "join void", "songs of void", "join void"];
+    assert_eq!(car.server.asked(), asked);
+}
+
+#[test]
 fn music_carries_on_outside_and_stops_out_of_earshot() {
     let mut car = Car::on(VOID);
     car.wait_until_heard();
