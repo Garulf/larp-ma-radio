@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The parts of Music Assistant's API that find playlists and podcasts and play them on a speaker.
 
+use crate::clock::Track;
 use crate::http::{self, Address};
 use crate::podcasts::{Episode, MOST_EPISODES, MOST_SHOWS, Numbers, Show};
 use crate::song::line;
@@ -9,6 +10,7 @@ use serde_json::{Value, json};
 const API: &str = "/api";
 const LIST: &str = "music/playlists/library_items";
 const PODCASTS: &str = "music/podcasts/library_items";
+const SONGS: &str = "music/playlists/playlist_tracks";
 const EPISODES: &str = "music/podcasts/podcast_episodes";
 const SMART: &str = "smart_playlist";
 const MOST_PLAYLISTS: u32 = 500;
@@ -36,6 +38,9 @@ pub struct Queue {
     pub is_playing: bool,
     /// The playlist it was filled from, or else the one thing that is on.
     pub holds: Option<String>,
+    /// What the services call the song that is on, if it was not filled from a playlist.
+    pub song_ids: Vec<String>,
+    pub length: usize,
 }
 
 impl Server {
@@ -122,18 +127,56 @@ impl Server {
     pub fn queue(&self, id: String) -> Result<Queue, String> {
         let queue = self.ask("player_queues/get", json!({"queue_id": id}))?;
         let source = &queue["sources"][0]["uri"];
-        let item = &queue["current_item"]["media_item"]["uri"];
+        let on = &queue["current_item"]["media_item"];
         Ok(Queue {
             id,
             is_playing: queue["state"] == "playing",
-            holds: source.as_str().or(item.as_str()).map(str::to_owned),
+            holds: source.as_str().or(on["uri"].as_str()).map(str::to_owned),
+            song_ids: if source.is_null() { ids_of(on) } else { Vec::new() },
+            length: queue["items"].as_u64().unwrap_or(0) as usize,
         })
     }
 
-    /// Fills a queue with one playlist or episode and starts it.
-    pub fn play(&self, queue: &str, uri: &str, shuffle: bool) -> Result<(), String> {
+    /// The songs of a playlist that can be played.
+    pub fn songs(&self, playlist: &str) -> Result<Vec<Track>, String> {
+        let (provider, id) = playlist
+            .split_once("://playlist/")
+            .ok_or_else(|| format!("{playlist} is not a playlist"))?;
+        let question = json!({"item_id": id, "provider_instance_id_or_domain": provider});
+        let songs = self.ask(SONGS, question)?;
+        let is_playable = |song: &&Value| song["is_playable"] != false;
+        let read = |song: &Value| Track {
+            ids: ids_of(song),
+            seconds: song["duration"].as_f64().unwrap_or(0.0),
+            entry: song.clone(),
+        };
+        Ok(entries(&songs).filter(is_playable).map(read).collect())
+    }
+
+    /// Fills a queue with songs as the server described them, but starts none. With their links
+    /// alone it would look up every one first.
+    pub fn fill(&self, queue: &str, songs: Vec<Value>) -> Result<(), String> {
+        self.ask("player_queues/clear", json!({"queue_id": queue}))?;
+        let media = json!({"queue_id": queue, "media": songs, "option": "add", "shuffle": false});
+        self.ask("player_queues/play_media", media).map(drop)
+    }
+
+    /// Starts the song at a place of the queue, some seconds into it.
+    pub fn start(&self, queue: &str, index: usize, seconds: u32) -> Result<(), String> {
+        let song = json!({"queue_id": queue, "index": index, "seek_position": seconds});
+        self.ask("player_queues/play_index", song).map(drop)
+    }
+
+    /// Lets the songs of a queue run into each other.
+    pub fn crossfade(&self, queue: &str) -> Result<(), String> {
+        let crossfade = json!({"queue_id": queue, "crossfade_enabled": true});
+        self.ask("player_queues/crossfade", crossfade).map(drop)
+    }
+
+    /// Fills a queue with one episode and starts it.
+    pub fn play(&self, queue: &str, uri: &str) -> Result<(), String> {
         let media = json!({
-            "queue_id": queue, "media": uri, "option": "replace", "shuffle": shuffle,
+            "queue_id": queue, "media": uri, "option": "replace", "shuffle": false,
         });
         self.ask("player_queues/play_media", media).map(drop)
     }
@@ -220,6 +263,11 @@ fn resume_of(episode: &Value) -> f32 {
         Some(true) => 0.0,
         _ => episode["resume_position_ms"].as_f64().unwrap_or(0.0) as f32 / 1000.0,
     }
+}
+
+fn ids_of(song: &Value) -> Vec<String> {
+    let id = |mapping: &Value| Some(mapping["item_id"].as_str()?.to_owned());
+    entries(&song["provider_mappings"]).filter_map(id).collect()
 }
 
 fn entries(list: &Value) -> impl Iterator<Item = &Value> {

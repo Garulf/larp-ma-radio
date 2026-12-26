@@ -144,12 +144,16 @@ impl Player {
     /// What is on, or else why nothing is heard.
     fn song(&self, status: Status) -> Option<Song> {
         match status {
-            Status::On => self.reception.song(),
-            Status::Starting => Song::new("Tuning in", ""),
+            Status::On => self.reception.song().or_else(tuning_in),
+            Status::Starting => tuning_in(),
             Status::Silent => {
                 Song::new("Nothing is playing", &format!("Play something on {}", self.speaker))
             }
             Status::Failed(problem) => Song::new("Can't be played", &problem),
         }
     }
+}
+
+fn tuning_in() -> Option<Song> {
+    Song::new("Tuning in", "")
 }

@@ -142,6 +142,8 @@ fn a_queue_holds_its_playlist_or_else_the_one_thing_in_it() {
         id: "pl1".to_owned(),
         is_playing,
         holds: uri.map(str::to_owned),
+        song_ids: Vec::new(),
+        length: 0,
     };
     let playlist = json!([{"uri": "library://playlist/58"}]);
     assert_eq!(ask(queue("playing", playlist)), holds(true, Some("library://playlist/58")));
@@ -152,7 +154,7 @@ fn a_queue_holds_its_playlist_or_else_the_one_thing_in_it() {
 #[test]
 fn refusals_give_the_reason_and_never_the_token() {
     let fake = FakeServer::new(|_, _| Err((404, json!({"details": "No such song."}))));
-    let problem = fake.server.play("pl1", "a", true).unwrap_err();
+    let problem = fake.server.play("pl1", "a").unwrap_err();
     assert_eq!(problem, "Music Assistant: No such song.");
     let problem = FakeServer::new(|_, _| Err((500, json!(1)))).server.playlists(&[]).unwrap_err();
     assert_eq!(problem, format!("Music Assistant: {LIST}: error 500"));
@@ -233,4 +235,50 @@ fn shows_and_episodes_keep_their_numbers_from_one_start_to_the_next() {
         .flat_map(|show| show.episodes.iter().map(|episode| episode.track_list).chain([show.key]))
         .collect();
     assert_eq!(numbers.len(), 5);
+}
+
+#[test]
+fn a_song_of_a_queue_is_known_by_what_the_services_call_it() {
+    let song = json!({
+        "uri": "library://track/3",
+        "provider_mappings": [{"item_id": "abc"}, {"item_id": "xyz"}],
+    });
+    let ask = |sources: Value| {
+        let item = json!({"media_item": song});
+        let queue =
+            json!({"state": "playing", "items": 60, "sources": sources, "current_item": item});
+        FakeServer::new(move |_, _| Ok(queue.clone())).server.queue("pl1".to_owned()).unwrap()
+    };
+    let queue = ask(json!([]));
+    assert_eq!((queue.song_ids, queue.length), (vec!["abc".to_owned(), "xyz".to_owned()], 60));
+    let filled_by_the_player = ask(json!([{"uri": "library://playlist/58"}]));
+    assert!(filled_by_the_player.song_ids.is_empty());
+}
+
+#[test]
+fn a_playlist_has_the_songs_that_can_be_played() {
+    let song = |id: &str, playable: bool| json!({"is_playable": playable, "duration": 200, "provider_mappings": [{"item_id": id}]});
+    let songs = json!([song("a", true), song("gone", false), {"name": "No length"}]);
+    let fake = FakeServer::new(move |_, _| Ok(songs.clone()));
+    let tracks = fake.server.songs("library://playlist/58").unwrap();
+    assert_eq!(tracks.len(), 2);
+    assert_eq!((&tracks[0].ids[..], tracks[0].seconds), (&["a".to_owned()][..], 200.0));
+    assert_eq!(tracks[0].entry, song("a", true));
+    assert_eq!(tracks[1].seconds, 0.0);
+    let asked = json!({"item_id": "58", "provider_instance_id_or_domain": "library"});
+    assert_eq!(fake.asked("music/playlists/playlist_tracks"), [asked]);
+    assert!(fake.server.songs("nonsense").is_err());
+}
+
+#[test]
+fn a_queue_is_filled_without_starting_it() {
+    let fake = FakeServer::new(|_, _| Ok(Value::Null));
+    fake.server.fill("pl1", vec![json!({"name": "A"})]).unwrap();
+    fake.server.start("pl1", 0, 73).unwrap();
+    assert_eq!(fake.asked("player_queues/clear").len(), 1);
+    let filled =
+        json!({"queue_id": "pl1", "media": [{"name": "A"}], "option": "add", "shuffle": false});
+    assert_eq!(fake.asked("player_queues/play_media"), [filled]);
+    let started = json!({"queue_id": "pl1", "index": 0, "seek_position": 73});
+    assert_eq!(fake.asked("player_queues/play_index"), [started]);
 }

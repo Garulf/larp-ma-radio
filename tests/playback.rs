@@ -25,6 +25,8 @@ const PATIENCE: Duration = Duration::from_secs(8);
 /// Well below the test tone, well above silence.
 const AUDIBLE: i16 = 1000;
 const RATE: u32 = 48000;
+/// In seconds. So long that no test comes upon the end of one.
+const SONG_LENGTH: f32 = 1e6;
 
 /// The stations of most tests, by their place.
 const VOID: usize = 0;
@@ -45,7 +47,10 @@ struct Server {
 
 #[derive(Default)]
 struct Queue {
+    /// An episode, an album or a song.
     holds: Option<String>,
+    /// How many songs it was filled with.
+    length: usize,
     seconds: f32,
     since: Option<Instant>,
 }
@@ -95,18 +100,38 @@ impl Server {
             }
             "player_queues/get" => {
                 let state = if queue.since.is_some() { "playing" } else { "paused" };
-                let source = queue.holds.as_ref().map(|uri| json!({"uri": uri}));
-                return Some(json!({"state": state, "sources": Vec::from_iter(source)}));
+                let song =
+                    json!({"uri": queue.holds, "provider_mappings": [{"item_id": queue.holds}]});
+                let item = json!({"media_item": song});
+                return Some(json!({"state": state, "current_item": item, "items": queue.length}));
+            }
+            "music/playlists/playlist_tracks" => {
+                let playlist = args["item_id"].as_str().unwrap();
+                note(format!("songs of {playlist}"));
+                let song = |_| json!({"duration": SONG_LENGTH, "provider_mappings": [{"item_id": playlist}]});
+                return (playlist != "missing").then(|| Vec::from_iter((0..3).map(song)).into());
+            }
+            "player_queues/clear" => {
+                *queue = Queue::default();
+                self.reception.stream_ended();
+            }
+            "player_queues/play_media" if args["option"] == "add" => {
+                let songs = args["media"].as_array().unwrap();
+                queue.length = songs.len();
+                let song = &songs[0]["provider_mappings"][0]["item_id"];
+                queue.holds = Some(song.as_str().unwrap().to_owned());
+            }
+            "player_queues/play_index" => {
+                assert!((args["index"].as_u64().unwrap() as usize) < queue.length);
+                note(format!("join {}", queue.holds.as_ref().unwrap()));
+                queue.seconds = args["seek_position"].as_f64().unwrap() as f32;
+                self.play(&mut queue);
             }
             "music/item_by_uri" => return Some(json!({"resume_position_ms": 60_000})),
             "player_queues/play_media" => {
                 let uri = args["media"].as_str().unwrap();
                 note(format!("play {uri}"));
-                if uri == "missing" {
-                    return None;
-                }
-                queue.holds = Some(uri.to_owned());
-                queue.seconds = 0.0;
+                *queue = Queue { holds: Some(uri.to_owned()), length: 1, ..Queue::default() };
                 self.play(&mut queue);
             }
             "player_queues/seek" => {
@@ -123,9 +148,7 @@ impl Server {
                 self.reception.stream_ended();
                 queue.seconds += queue.since.take().unwrap().elapsed().as_secs_f32();
             }
-            // As for a dynamic playlist.
-            "player_queues/repeat" if queue.holds.as_deref() == Some("void") => return None,
-            "player_queues/repeat" => {}
+            "player_queues/repeat" | "player_queues/crossfade" => {}
             other => panic!("unexpected question: {other}"),
         }
         Some(Value::Null)
@@ -146,13 +169,18 @@ impl Server {
     /// The player puts something on in Music Assistant itself.
     fn put_on(&self, uri: &str) {
         let mut queue = self.queue.lock().unwrap();
-        *queue = Queue { holds: Some(uri.to_owned()), ..Queue::default() };
+        *queue = Queue { holds: Some(uri.to_owned()), length: 1, ..Queue::default() };
         self.play(&mut queue);
     }
 
     /// What was asked for since the last time.
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut self.asked.lock().unwrap())
+    }
+
+    /// The second it was last started at.
+    fn place(&self) -> f32 {
+        self.queue.lock().unwrap().seconds
     }
 
     fn is_playing(&self) -> bool {
@@ -188,10 +216,10 @@ impl Car {
         let reception = server.reception.clone();
         let tape = Arc::new(Tape::new(vec![show()]));
         let stations = vec![
-            Station::playlist("Void", "void"),
-            Station::playlist("Bass", "bass"),
+            Station::playlist("Void", "library://playlist/void"),
+            Station::playlist("Bass", "library://playlist/bass"),
             Station::podcasts(Arc::clone(&tape)),
-            Station::playlist("Missing", "missing"),
+            Station::playlist("Missing", "library://playlist/missing"),
         ];
         let jukebox = Jukebox::start(api, reception.clone(), say);
         let name = "GTA VI".to_owned();
@@ -296,18 +324,20 @@ fn show() -> Show {
 fn a_playlist_starts_when_the_radio_is_on_it() {
     let mut car = Car::on(VOID);
     car.wait_until_heard();
-    assert_eq!(car.server.asked(), ["play void"]);
+    assert_eq!(car.server.asked(), ["songs of void", "join void"]);
     car.wait_for_lines("void", "Test");
     car.tune(BASS);
     car.wait_for_lines("Tuning in", "");
     car.wait_until_heard();
-    assert_eq!(car.server.asked(), ["play bass"]);
+    assert_eq!(car.server.asked(), ["songs of bass", "join bass"]);
 }
 
 #[test]
-fn a_playlist_that_was_left_goes_on_where_it_was() {
+fn a_station_that_was_left_has_moved_on_when_the_player_is_back() {
     let mut car = Car::on(VOID);
     car.wait_until_heard();
+    let (start, place) = (Instant::now(), car.server.place());
+    assert!(place > 0.0, "in the middle of a song");
     car.tune_away();
     car.wait_until_silent();
     assert!(car.server.is_playing(), "it is only stopped after a while");
@@ -317,7 +347,9 @@ fn a_playlist_that_was_left_goes_on_where_it_was() {
     });
     car.tune(VOID);
     car.wait_until_heard();
-    assert_eq!(car.server.asked(), ["play void", "pause", "go on"]);
+    assert_eq!(car.server.asked(), ["songs of void", "join void", "pause", "join void"]);
+    let moved = car.server.place() - place;
+    assert!((moved - start.elapsed().as_secs_f32()).abs() < 1.5, "{moved} s");
 }
 
 #[test]
@@ -333,7 +365,7 @@ fn what_the_player_puts_on_is_heard_and_is_theirs_to_stop() {
     car.tune_away();
     car.drive_for(5600);
     assert!(car.server.is_playing());
-    assert_eq!(car.server.asked(), ["play void"]);
+    assert_eq!(car.server.asked(), ["songs of void", "join void"]);
 }
 
 #[test]
@@ -352,7 +384,11 @@ fn a_station_near_the_selection_is_ready_when_it_is_reached() {
     let start = Instant::now();
     car.wait_until_heard();
     assert!(start.elapsed() < Duration::from_millis(250), "{:?}", start.elapsed());
-    assert_eq!(car.server.asked(), ["play void"], "neither passed by nor started twice");
+    assert_eq!(
+        car.server.asked(),
+        ["songs of void", "join void"],
+        "neither passed by nor started twice"
+    );
 }
 
 #[test]
@@ -366,7 +402,7 @@ fn passing_a_station_does_not_stop_the_players_own_music() {
     car.tune(VOID);
     car.wait_for_lines("Tuning in", "");
     car.wait_for_lines("void", "Test");
-    assert_eq!(car.server.asked(), ["play void"]);
+    assert_eq!(car.server.asked(), ["songs of void", "join void"]);
 }
 
 #[test]
@@ -378,7 +414,10 @@ fn what_can_not_be_played_says_why_and_is_logged_once() {
     car.wait_for_lines("Can't be played", problem);
     car.wait_until_silent();
     car.drive_for(1500);
-    assert_eq!(car.server.asked(), ["play void", "play missing", "pause", "play missing"]);
+    assert_eq!(
+        car.server.asked(),
+        ["songs of void", "join void", "songs of missing", "pause", "songs of missing"]
+    );
     assert_eq!(car.log.try_iter().collect::<Vec<_>>(), [format!("{problem}; trying again")]);
     car.tune(VOID);
     car.wait_until_heard();
@@ -397,7 +436,7 @@ fn a_speaker_that_connects_late_plays_by_itself() {
     car.wait_until_silent();
     car.server.reception.connected("key".to_owned());
     car.wait_until_heard();
-    assert_eq!(car.server.asked(), ["play void", "go on"]);
+    assert_eq!(car.server.asked(), ["songs of void", "join void", "join void"]);
 }
 
 #[test]

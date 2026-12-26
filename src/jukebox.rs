@@ -2,6 +2,7 @@
 //! Makes Music Assistant play on the game's speaker what the player tunes to. A worker carries out
 //! the newest wish, since the server can take many seconds and does one thing after the other.
 
+use crate::clock::{self, Program};
 use crate::music_assistant::{Queue, Server};
 use crate::reception::Reception;
 use std::sync::mpsc::Sender;
@@ -12,6 +13,8 @@ const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
 /// A jump is often followed by another, and the game makes one of its own after starting an episode.
 const JUMPS_SETTLE: Duration = Duration::from_millis(300);
+/// The server says that it has started a song a while before the sound comes.
+const SOUND_TAKES: Duration = Duration::from_secs(10);
 /// How often to look whether the speaker has a new connection.
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 
@@ -88,6 +91,7 @@ impl Jukebox {
             queue: None,
             ours: None,
             turn: None,
+            started: None,
         };
         std::thread::spawn(move || worker.run());
         Self { shared, reception }
@@ -147,9 +151,27 @@ struct Worker {
     /// The speaker and the queue that Music Assistant has for it.
     queue: Option<(String, String)>,
     /// What we made it play. Anything else was put on by the player and is theirs to stop.
-    ours: Option<String>,
+    ours: Option<Ours>,
     /// That of the episode last put on.
     turn: Option<u32>,
+    /// When a song was last started, and how many streams there had been.
+    started: Option<(Instant, u32)>,
+}
+
+enum Ours {
+    Station { uri: String, program: Program },
+    Episode(String),
+}
+
+impl Ours {
+    fn is_in(&self, queue: &Queue) -> bool {
+        match self {
+            Self::Station { program, .. } => {
+                program.has(&queue.song_ids) && program.length() == queue.length
+            }
+            Self::Episode(uri) => queue.holds.as_ref() == Some(uri),
+        }
+    }
 }
 
 impl Worker {
@@ -195,32 +217,71 @@ impl Worker {
             return self.pause_ours().map(|()| Outcome::Going);
         };
         let queue = self.look()?;
-        let is_theirs = queue.is_playing && queue.holds != self.ours;
+        let is_theirs = queue.is_playing && !self.holds_ours(&queue);
         if *ahead && is_theirs {
             return Ok(Outcome::Refrained);
         }
         match media {
-            Media::Playlist(uri) if queue.holds.as_ref() == Some(uri) => self.go_on(queue),
-            Media::Playlist(uri) => {
-                let before = self.reception.streams();
-                self.server.play(&queue.id, uri, true)?;
-                self.ours = Some(uri.clone());
-                // Refused for a playlist that never ends anyway.
-                let _ = self.server.repeat(&queue.id);
-                Ok(Outcome::After(before))
-            }
+            Media::Playlist(uri) => self.join(queue, uri),
             Media::Episode(order) => self.play_episode(queue, order),
         }
     }
 
-    /// Goes on with what the queue holds.
+    fn holds_ours(&self, queue: &Queue) -> bool {
+        self.ours.as_ref().is_some_and(|ours| ours.is_in(queue))
+    }
+
+    /// Tunes in to a station where it is by now.
+    fn join(&mut self, queue: Queue, station: &str) -> Result<Outcome, String> {
+        if let Some(Ours::Station { uri, program }) = &self.ours
+            && uri == station
+            && self.holds_ours(&queue)
+        {
+            if queue.is_playing {
+                return Ok(Outcome::Going);
+            }
+            if let Some(before) = self.sound_is_coming() {
+                return Ok(Outcome::After(before));
+            }
+            if let Some(place) = program.at(clock::now()) {
+                return self.start(&queue, place);
+            }
+        }
+        let songs = self.server.songs(station)?;
+        let program = Program::new(station, &songs, clock::now());
+        let program = program.ok_or("the playlist has no songs that can be played")?;
+        self.server.fill(&queue.id, program.entries())?;
+        self.server.repeat(&queue.id)?;
+        // A station without it is still a station.
+        let _ = self.server.crossfade(&queue.id);
+        let place = program.at(clock::now()).unwrap_or_default();
+        self.ours = Some(Ours::Station { uri: station.to_owned(), program });
+        self.reception.set_song(None);
+        self.start(&queue, place)
+    }
+
+    fn start(&mut self, queue: &Queue, place: (usize, u32)) -> Result<Outcome, String> {
+        let before = self.reception.streams();
+        self.server.start(&queue.id, place.0, place.1)?;
+        self.started = Some((Instant::now(), before));
+        Ok(Outcome::After(before))
+    }
+
+    /// The number of streams before the one that was asked for, while it has not come.
+    fn sound_is_coming(&self) -> Option<u32> {
+        let (at, before) = self.started?;
+        let is_coming = at.elapsed() < SOUND_TAKES && self.reception.streams() == before;
+        is_coming.then_some(before)
+    }
+
+    /// Goes on with the episode that the queue holds.
     fn go_on(&mut self, queue: Queue) -> Result<Outcome, String> {
         if queue.is_playing {
             return Ok(Outcome::Going);
         }
         let before = self.reception.streams();
         self.server.go_on(&queue.id)?;
-        self.ours = queue.holds;
+        self.ours = queue.holds.map(Ours::Episode);
         Ok(Outcome::After(before))
     }
 
@@ -236,12 +297,11 @@ impl Worker {
         // Until all is done, what is on is not known.
         self.turn = None;
         if !is_in {
-            self.server.play(&queue.id, &order.uri, false)?;
-            self.ours = Some(order.uri.clone());
+            self.server.play(&queue.id, &order.uri)?;
         }
+        self.ours = Some(Ours::Episode(order.uri.clone()));
         let before = self.reception.streams();
         self.server.seek(&queue.id, from)?;
-        self.ours = Some(order.uri.clone());
         self.turn = Some(order.turn);
         Ok(Outcome::After(before))
     }
@@ -251,8 +311,9 @@ impl Worker {
             return Ok(());
         }
         let queue = self.look()?;
-        if queue.is_playing && queue.holds == self.ours {
+        if queue.is_playing && self.holds_ours(&queue) {
             self.server.pause(&queue.id)?;
+            self.started = None;
         }
         Ok(())
     }

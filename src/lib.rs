@@ -2,6 +2,7 @@
 pub mod approach;
 pub mod artwork;
 pub mod buffer;
+pub mod clock;
 pub mod config;
 pub mod director;
 pub mod http;
