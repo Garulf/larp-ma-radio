@@ -83,7 +83,7 @@ fn run() {
     let player = Player::new(stations, name, jukebox, reception, scenes.clone(), board);
     let settings = game.settings();
     std::thread::spawn(move || follow_game(player, settings));
-    let mut now_playing = NowPlaying::attach(module);
+    let mut now_playing = NowPlaying::attach(module, FIRST_KEY..FIRST_KEY + keys.len() as u32);
     if now_playing.is_none() {
         log("song titles can't be shown: the game's code differs");
     }

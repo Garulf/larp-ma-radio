@@ -39,6 +39,18 @@ pub fn radio_of(base: u64, entity: Entity) -> Option<Radio> {
     }
 }
 
+/// The key of the station that a radio is on, or 0.
+pub fn station_of(base: u64, handle: &[u64; 2]) -> u32 {
+    let _lock = RadioLock::enter(base);
+    let mut key = 0;
+    // SAFETY: as in `radio_of`.
+    unsafe {
+        let station_of: StationOf = std::mem::transmute(base + RADIO_STATION_OF);
+        station_of(&mut key, handle);
+    }
+    key
+}
+
 /// Finds portable radios by asking every object near the player, though not at every look.
 #[derive(Default)]
 pub struct NearbyRadios {
