@@ -154,7 +154,7 @@ struct Worker {
     ours: Option<Ours>,
     /// That of the episode last put on.
     turn: Option<u32>,
-    /// When a song was last started, and how many streams there had been.
+    /// When something was last started, and how many streams there had been.
     started: Option<(Instant, u32)>,
 }
 
@@ -214,7 +214,7 @@ impl Worker {
 
     fn carry_out(&mut self, wish: Option<&Wish>) -> Result<Outcome, String> {
         let Some(Wish { media, ahead }) = wish else {
-            return self.pause_ours().map(|()| Outcome::Going);
+            return self.fall_silent().map(|()| Outcome::Going);
         };
         let queue = self.look()?;
         let is_theirs = queue.is_playing && !self.holds_ours(&queue);
@@ -263,8 +263,12 @@ impl Worker {
     fn start(&mut self, queue: &Queue, place: (usize, u32)) -> Result<Outcome, String> {
         let before = self.reception.streams();
         self.server.start(&queue.id, place.0, place.1)?;
-        self.started = Some((Instant::now(), before));
+        self.has_started(before);
         Ok(Outcome::After(before))
+    }
+
+    fn has_started(&mut self, streams_before: u32) {
+        self.started = Some((Instant::now(), streams_before));
     }
 
     /// The number of streams before the one that was asked for, while it has not come.
@@ -281,6 +285,7 @@ impl Worker {
         }
         let before = self.reception.streams();
         self.server.go_on(&queue.id)?;
+        self.has_started(before);
         self.ours = queue.holds.map(Ours::Episode);
         Ok(Outcome::After(before))
     }
@@ -302,8 +307,21 @@ impl Worker {
         self.ours = Some(Ours::Episode(order.uri.clone()));
         let before = self.reception.streams();
         self.server.seek(&queue.id, from)?;
+        self.has_started(before);
         self.turn = Some(order.turn);
         Ok(Outcome::After(before))
+    }
+
+    /// Nobody listens any more. A pause does nothing to what was started a moment ago and is not
+    /// heard yet, so that is waited for.
+    fn fall_silent(&mut self) -> Result<(), String> {
+        loop {
+            self.pause_ours()?;
+            let may_come = self.started.is_some_and(|(at, _)| at.elapsed() < SOUND_TAKES);
+            if !may_come || self.shared.wait_for_change(&None, LOOK_AGAIN) {
+                return Ok(());
+            }
+        }
     }
 
     fn pause_ours(&mut self) -> Result<(), String> {

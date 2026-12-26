@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use std::f32::consts::TAU;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -43,6 +44,8 @@ struct Server {
     reception: Reception,
     queue: Arc<Mutex<Queue>>,
     asked: Arc<Mutex<Vec<String>>>,
+    /// Songs start only a while after the server said so.
+    is_late: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -55,12 +58,19 @@ struct Queue {
     since: Option<Instant>,
 }
 
+/// Later than the radio lets go of a station that it has left.
+const LATE: Duration = Duration::from_millis(5600);
+
 impl Server {
     fn start() -> (Self, Api) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap()).parse().unwrap();
-        let server =
-            Self { reception: Reception::default(), queue: Arc::default(), asked: Arc::default() };
+        let server = Self {
+            reception: Reception::default(),
+            queue: Arc::default(),
+            asked: Arc::default(),
+            is_late: Arc::default(),
+        };
         server.reception.connected("key".to_owned());
         let answering = server.clone();
         thread::spawn(move || {
@@ -125,7 +135,15 @@ impl Server {
                 assert!((args["index"].as_u64().unwrap() as usize) < queue.length);
                 note(format!("join {}", queue.holds.as_ref().unwrap()));
                 queue.seconds = args["seek_position"].as_f64().unwrap() as f32;
-                self.play(&mut queue);
+                if self.is_late.load(Ordering::Relaxed) {
+                    let server = self.clone();
+                    thread::spawn(move || {
+                        thread::sleep(LATE);
+                        server.play(&mut server.queue.lock().unwrap());
+                    });
+                } else {
+                    self.play(&mut queue);
+                }
             }
             "music/item_by_uri" => return Some(json!({"resume_position_ms": 60_000})),
             "player_queues/play_media" => {
@@ -350,6 +368,25 @@ fn a_station_that_was_left_has_moved_on_when_the_player_is_back() {
     assert_eq!(car.server.asked(), ["songs of void", "join void", "pause", "join void"]);
     let moved = car.server.place() - place;
     assert!((moved - start.elapsed().as_secs_f32()).abs() < 1.5, "{moved} s");
+}
+
+#[test]
+fn a_station_that_was_left_before_its_sound_came_is_paused_too() {
+    let mut car = Car::on(VOID);
+    car.server.is_late.store(true, Ordering::Relaxed);
+    wait_for("the station to be asked for", || {
+        car.step();
+        car.server.asked.lock().unwrap().len() == 2
+    });
+    car.tune_away();
+    wait_for("the sound", || {
+        car.step();
+        car.server.is_playing()
+    });
+    wait_for("the pause", || {
+        car.step();
+        !car.server.is_playing()
+    });
 }
 
 #[test]
