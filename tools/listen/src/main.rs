@@ -87,12 +87,12 @@ fn main() {
             let scene = Scene { seated: true, tuned: station, car: Some(car), ..Scene::default() };
             scenes.post(Instant::now(), scene);
             player.step(Instant::now(), false);
-            let (level, song) = {
+            let (level, loudness, song) = {
                 let deck = deck.lock().unwrap();
-                (deck.on_air.map_or(0.0, |_| deck.level), deck.song.clone())
+                (deck.on_air.map_or(0.0, |_| deck.level), deck.loudness, deck.song.clone())
             };
             let mut samples = [0; 2 * BLOCK];
-            mixer.fill(heard, &mut reception.audio(), level, &mut samples);
+            mixer.fill(heard, &mut reception.audio(), level, loudness, &mut samples);
             let out = samples.as_chunks::<2>().0.iter().map(|[left, _]| f32::from(*left) / FULL);
             let is_on = song.as_ref().is_some_and(|(_, song)| song.title != "Tuning in");
             if station.is_some()

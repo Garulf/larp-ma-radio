@@ -3,7 +3,7 @@
 //! Assistant does with the game's speaker.
 
 use larp_ma_radio::jukebox::Jukebox;
-use larp_ma_radio::mix::Mixer;
+use larp_ma_radio::mix::{Loudness, Mixer};
 use larp_ma_radio::music_assistant::Server as Api;
 use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
 use larp_ma_radio::podcasts::{Episode, Show};
@@ -298,9 +298,18 @@ impl Car {
         if self.step().is_none() {
             return 0;
         }
-        let level = self.deck.lock().unwrap().level;
+        let (level, loudness) = {
+            let deck = self.deck.lock().unwrap();
+            (deck.level, deck.loudness)
+        };
         let mut out = [0i16; 960];
-        self.mixer.fill(Instant::now(), &mut self.server.reception.audio(), level, &mut out);
+        self.mixer.fill(
+            Instant::now(),
+            &mut self.server.reception.audio(),
+            level,
+            loudness,
+            &mut out,
+        );
         out.iter().map(|sample| sample.saturating_abs()).max().unwrap()
     }
 
@@ -594,8 +603,10 @@ fn an_episode_goes_on_where_it_was_after_a_playlist() {
         car.hear();
         car.tape.position() > 301.0
     });
+    assert_eq!(car.deck.lock().unwrap().loudness, Loudness::PODCAST);
     car.tune(VOID);
     car.wait_for_lines("void", "Test");
+    assert_eq!(car.deck.lock().unwrap().loudness, Loudness::MUSIC);
     let left_off = car.tape.position();
     assert!((301.0..303.0).contains(&left_off), "{left_off}");
     car.server.asked();

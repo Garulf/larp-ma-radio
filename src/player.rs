@@ -3,6 +3,7 @@
 
 use crate::director::Director;
 use crate::jukebox::{Jukebox, Media, Status, Wish};
+use crate::mix::Loudness;
 use crate::reception::Reception;
 use crate::scene::Scene;
 use crate::song::Song;
@@ -42,6 +43,8 @@ pub struct Deck {
     pub on_air: Option<usize>,
     /// How far Music Assistant has turned it up.
     pub level: f32,
+    /// How loud this kind of station is made.
+    pub loudness: Loudness,
     /// The station that is on and its song.
     pub song: Option<(usize, Song)>,
 }
@@ -109,6 +112,7 @@ impl Player {
         *self.deck.lock().unwrap() = Deck {
             on_air: station.filter(|_| is_heard && is_on),
             level: self.reception.level(),
+            loudness: self.loudness_of(station),
             song: station.zip(status.and_then(|status| self.song(status))),
         };
     }
@@ -116,6 +120,10 @@ impl Player {
     fn is_on(&self, station: usize) -> bool {
         let media = self.stations.get(station).and_then(Station::media);
         media.is_some_and(|media| self.jukebox.status(&media) == Status::On)
+    }
+
+    fn loudness_of(&self, station: Option<usize>) -> Loudness {
+        self.tape_of(station).map_or(Loudness::MUSIC, |_| Loudness::PODCAST)
     }
 
     fn tape_of(&self, station: Option<usize>) -> Option<&crate::tape::Tape> {

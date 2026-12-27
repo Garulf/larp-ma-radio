@@ -128,12 +128,12 @@ unsafe extern "system" fn read_samples(decoder: u64, out: *mut i16, count: u32) 
 fn replace(tapped: Tapped, samples: &mut [i16]) {
     samples.fill(0);
     let (Tapped::Station(station), Some(sound)) = (tapped, SOUND.get()) else { return };
-    let (on_air, level) = {
+    let (on_air, level, loudness) = {
         let deck = sound.deck.lock().unwrap_or_else(PoisonError::into_inner);
-        (deck.on_air, deck.level)
+        (deck.on_air, deck.level, deck.loudness)
     };
     if on_air == Some(station) {
         let mut mixer = sound.mixer.lock().unwrap_or_else(PoisonError::into_inner);
-        mixer.fill(Instant::now(), &mut sound.reception.audio(), level, samples);
+        mixer.fill(Instant::now(), &mut sound.reception.audio(), level, loudness, samples);
     }
 }
