@@ -150,7 +150,36 @@ pub struct Repaint {
 impl Repaint {
     /// Looks through a part of the memory, which begins at `start`.
     pub fn look_through(&mut self, start: u64, memory: &[u8], changes: &[(Look, Look)]) {
-        for (index, word) in memory.as_chunks::<WORD>().0.iter().enumerate() {
+        const BLOCK: usize = 16;
+        let words = memory.as_chunks::<WORD>().0;
+        let (blocks, tail) = words.as_chunks::<BLOCK>();
+        let mut scanned = 0;
+        for (index, block) in blocks.iter().enumerate() {
+            let mut hit = false;
+            for word in block {
+                let tag = u16::from_le_bytes([word[0], word[1]]);
+                hit |= (tag == HOLDER as u16) | (tag == SHOWN as u16) | (tag == OWN as u16);
+            }
+            if hit {
+                // The look starts one or two words after its type, possibly in the next block.
+                let first = (index * BLOCK).max(scanned);
+                scanned = ((index + 1) * BLOCK + 2).min(words.len());
+                self.scan(start, memory, changes, first..scanned);
+            }
+        }
+        self.scan(start, memory, changes, (words.len() - tail.len()).max(scanned)..words.len());
+    }
+
+    fn scan(
+        &mut self,
+        start: u64,
+        memory: &[u8],
+        changes: &[(Look, Look)],
+        indices: std::ops::Range<usize>,
+    ) {
+        let words = memory.as_chunks::<WORD>().0;
+        for index in indices {
+            let word = &words[index];
             let place = index * WORD;
             if is_type(*word, HOLDER) {
                 let pointer = |at| word_at(memory, place + at).map(u64::from_le_bytes);
