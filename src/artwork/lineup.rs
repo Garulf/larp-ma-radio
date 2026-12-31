@@ -6,6 +6,8 @@ use std::sync::mpsc::{TryRecvError, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 
+type Loaded = Result<Option<Vec<u8>>, String>;
+
 pub struct Picture {
     pub name: String,
     pub cover: Option<Vec<u8>>,
@@ -16,7 +18,7 @@ pub struct Prepared {
     pub problem: Option<String>,
 }
 
-fn load(folder: &Path, picture: &Picture) -> Result<Option<Vec<u8>>, String> {
+fn load(folder: &Path, picture: &Picture) -> Loaded {
     let own = file_names(&picture.name)
         .into_iter()
         .find_map(|name| std::fs::read(folder.join(&name)).ok().map(|file| (name, file)));
@@ -28,7 +30,7 @@ fn load(folder: &Path, picture: &Picture) -> Result<Option<Vec<u8>>, String> {
     prepare(bytes).map(Some).map_err(|error| format!("{source}: {error}"))
 }
 
-fn finish(result: Result<Option<Vec<u8>>, String>) -> Prepared {
+fn finish(result: Loaded) -> Prepared {
     let (pixels, problem) = match result {
         Ok(pixels) => (pixels, None),
         Err(error) => (None, Some(error)),
@@ -44,7 +46,7 @@ pub fn lineup(folder: &Path, pictures: Vec<Picture>, wait: impl FnMut()) -> Vec<
 fn process(
     folder: &Path,
     pictures: Vec<Picture>,
-    load: fn(&Path, &Picture) -> Result<Option<Vec<u8>>, String>,
+    load: fn(&Path, &Picture) -> Loaded,
     mut wait: impl FnMut(),
 ) -> Vec<Prepared> {
     let count = pictures.len();
