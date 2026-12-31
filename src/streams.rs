@@ -100,7 +100,8 @@ impl Tracks {
                     continue;
                 };
                 if stream != 0 && pointer(&mut read, stream + SLOT_OF_STREAM) == slot {
-                    return (track.station != self.shared || our_episode()).then_some(track.station);
+                    return (track.station != self.shared || our_episode())
+                        .then_some(track.station);
                 }
             }
         }

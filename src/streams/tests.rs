@@ -88,9 +88,26 @@ fn failed_batches_retry_individual_pointers_in_station_order() {
     station(&mut memory, 0x200, &[0x2000]);
     put(&mut memory, FIRST + 0x318, STREAM as u64);
     put(&mut memory, STREAM + 0x48, SLOT);
-    let limited = |a, out: &mut [u8]| {
-        out.len() <= 12 && a != 0x1718 && reader(&memory)(a, out)
-    };
+    let limited = |a, out: &mut [u8]| out.len() <= 12 && a != 0x1718 && reader(&memory)(a, out);
     let tracks = Tracks::collect(&[0x100, 0x200], None, limited);
     assert_eq!(tracks.station(SLOT, limited, || false), Some(0));
+}
+
+#[test]
+fn separate_pages_are_read_separately_and_the_first_station_wins() {
+    let mut memory = vec![0; 4 * PAGE];
+    station(&mut memory, 0x100, &[0x2000]);
+    station(&mut memory, 0x200, &[FIRST]);
+    put(&mut memory, 0x2318, STREAM as u64);
+    put(&mut memory, FIRST + 0x318, STREAM as u64);
+    put(&mut memory, STREAM + 0x48, SLOT);
+    let tracks = Tracks::collect(&[0x100, 0x200], None, reader(&memory));
+    let mut reads = 0;
+    let read = |a, out: &mut [u8]| {
+        reads += 1;
+        assert_eq!(out.len(), 8);
+        reader(&memory)(a, out)
+    };
+    assert_eq!(tracks.station(SLOT, read, || unreachable!()), Some(0));
+    assert_eq!(reads, 2);
 }
