@@ -36,3 +36,23 @@ fn the_oldest_is_forgotten_when_there_are_too_many() {
     assert_eq!(taps.find(decoder(1)), None);
     assert_eq!(taps.find(decoder(MOST)), Some(Tapped::Station(MOST)));
 }
+
+#[test]
+fn gaps_do_not_hide_later_decoders() {
+    let taps = Taps::new();
+    for n in 1..=MOST {
+        taps.assign(n as u64, n);
+    }
+    for n in 2..MOST {
+        taps.release(n as u64);
+    }
+    assert_eq!(taps.find(MOST as u64), Some(Tapped::Station(MOST)));
+    taps.release(MOST as u64);
+    taps.assign(2, 1);
+    assert_eq!(taps.find(1), Some(Tapped::Leftover));
+    assert_eq!(taps.find(2), Some(Tapped::Station(1)));
+    taps.release(2);
+    taps.release(1);
+    taps.assign(3, 3);
+    assert_eq!(taps.find(3), Some(Tapped::Station(3)));
+}
