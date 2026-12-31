@@ -1,0 +1,75 @@
+{% extends "base.md.j2" %}
+
+{% block install %}
+## Install
+
+You need larp running game build 1.0.2.1, [ViceHook](https://github.com/0x000NULL/vicehook) and a [Music Assistant](https://www.music-assistant.io/) server. The plugin builds against ViceHook 0.32.0.
+
+To build on Linux you need Bash, Git, stable Rust through rustup and mingw-w64 with its 64-bit GCC, libraries and binutils (including `x86_64-w64-mingw32-gcc` and `x86_64-w64-mingw32-objdump`). The script uses Rust's own LLD to link the plugin.
+
+```sh
+git clone https://github.com/Garulf/larp-ma-radio
+cd larp-ma-radio
+rustup target add --toolchain stable x86_64-pc-windows-gnu
+bash scripts/build-windows.sh
+```
+
+Close the game. In the `mods` folder beside `larp.exe`, put these files alongside `ViceHook.dll`:
+
+- `larp-ma-radio.asi` is `target/x86_64-pc-windows-gnu/release/larp_ma_radio_plugin.dll`, copied and renamed.
+- `larp-ma-radio.txt` is your [station list](example/larp-ma-radio.txt). Change the address and links before you start the game.
+- `larp-ma-radio.token` is a text file with just the access token of your Music Assistant account.
+
+The plugin writes `larp-ma-radio.speaker` in the same folder so Music Assistant knows the speaker again next time. Keep both the token and the speaker key private. Give only your account access to those two files.
+{% endblock %}
+
+{% block usage %}
+## Usage
+
+Open the radio wheel and tune in as usual. The game's own sound engine plays the music in cars, on headphones and through portable radios. When you tune back in, the station has moved on.
+
+Mark a podcast as a favorite in Music Assistant. Next time you start the game, open **On demand**, pick the show and choose an episode. The mod asks for up to 20 favorite shows and the latest 20 episodes of each. Shows without episodes are left out.
+
+## Settings
+
+The game reads `mods/larp-ma-radio.txt` at startup.
+
+```text
+@server = http://music.example.org:8095
+@speaker = Car radio
+@playlist = http://music.example.org:8095/#/playlists/library/12
+@playlist = http://music.example.org:8095/#/playlists/library/34
+```
+
+| Setting | |
+| --- | --- |
+| `@server` | Required. The HTTP address of Music Assistant, including the port if it isn't 80. The plugin uses `/api` and connects to Sendspin on port 8927 of the same host. |
+| `@speaker` | What Music Assistant calls the game. The default is `GTA VI`. |
+| `@playlist` | One per station, in wheel order. Open a library playlist in Music Assistant and copy the address from your browser. Its number alone (`12`) or `library://playlist/12` works too. |
+
+Leave out all the `@playlist` lines for your favorite playlists followed by your other smart playlists. The mod asks for up to 500 playlists per list and puts up to 32 stations on the wheel. Repeated links count once. Blank lines and lines starting with `#` are ignored. Capitals in setting names don't matter.
+
+Use a network you trust. Only HTTP works for the server address, so the access token travels unencrypted.
+
+For your own station or podcast picture, put a PNG or JPEG beside the plugin with the name of the playlist or show and the extension `.png`, `.jpg` or `.jpeg`. Your picture takes the place of the cover from Music Assistant.
+{% endblock %}
+
+{% block extra %}
+## Development
+
+`cargo test --locked` runs the radio tests without the game. On Linux you also need pkg-config and the ALSA development files. The radio is in `src/` and the parts that call the game are in `plugin/`.
+
+`tools/listen` tries the speaker against a real server without playing the sound aloud. `tools/proof-driver` drives the game for tests. Leave `proof_driver.dll` out of your mods folder.
+
+Edit `README.md.j2` and `readme.yaml` and run `readwright render` to update this page.
+{% endblock %}
+
+{% block contributing %}{% endblock %}
+
+{% block license %}
+## License
+
+larp-ma-radio is under the [GNU GPL version 3 or later](LICENSE).
+
+The station table and the way to add a station come from [LARP-SpotifyRadio](https://github.com/alexguale0508/LARP-SpotifyRadio) by Alex Guale Muñoz and [PengVIn-SpotifyRadio](https://github.com/totallynotdot/PengVIn-SpotifyRadio) by totallynotdot. LARP-SpotifyRadio also identified the game functions used to add stations.
+{% endblock %}

@@ -1,0 +1,7 @@
+project:
+  name: larp-ma-radio
+  owner: Garulf
+  repo: larp-ma-radio
+  license: GPL-3.0-or-later
+  tagline: Your Music Assistant playlists as stations on the radio wheel, and your podcasts on its On demand page. A ViceHook plugin for larp.
+badges: [license]
