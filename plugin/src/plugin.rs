@@ -66,13 +66,16 @@ fn run() {
     let scenes = SceneBoard::default();
     let keys: Vec<NewStation> =
         (FIRST_KEY..).take(stations.len()).map(|key| NewStation { key }).collect();
-    let station_art = stations.iter_mut().map(|s| Picture { name: s.name.clone(), cover: s.cover.take() });
-    let show_art = shows.iter_mut().flatten().map(|s| Picture { name: s.name.clone(), cover: s.cover.take() });
+    let station_art =
+        stations.iter_mut().map(|s| Picture { name: s.name.clone(), cover: s.cover.take() });
+    let show_art =
+        shows.iter_mut().flatten().map(|s| Picture { name: s.name.clone(), cover: s.cover.take() });
     let inputs = station_art.chain(show_art).collect();
     let mut prepared = artwork::lineup(&folder, inputs, || vicehook::wait(0)).into_iter();
     let mut tiles = wheel_look::prepare(&stations, &keys, &mut prepared);
     let tape = shows.map(|shows| Arc::new(Tape::new(shows)));
-    let entries = tape.as_ref().map(|tape| wheel_look::prepare_podcasts(tape.shows(), &mut prepared));
+    let entries =
+        tape.as_ref().map(|tape| wheel_look::prepare_podcasts(tape.shows(), &mut prepared));
     if !pictures::attach(module) {
         log("the stations have no pictures: the game's code differs");
         tiles.clear();
@@ -200,7 +203,10 @@ fn read_text(folder: &Path, file: &str) -> Result<String, String> {
 
 /// The stations of the wheel, and the podcasts. Asks for both at once, and waits so long that the
 /// game still starts in good time.
-fn read_lineup(server: &Server, chosen: Vec<String>) -> (Vec<Station>, Option<Vec<podcasts::Show>>) {
+fn read_lineup(
+    server: &Server,
+    chosen: Vec<String>,
+) -> (Vec<Station>, Option<Vec<podcasts::Show>>) {
     let deadline = Instant::now() + PATIENCE_FOR_SERVER;
     let playlists = in_background(server.clone(), {
         let chosen = chosen.clone();

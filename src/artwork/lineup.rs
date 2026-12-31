@@ -51,22 +51,32 @@ fn process(
     let jobs = Arc::new(Mutex::new(pictures.into_iter().enumerate()));
     let folder = Arc::new(folder.to_owned());
     let (send, receive) = channel();
-    for _ in 0..count.min(4) {
-        let (jobs, folder, send) = (jobs.clone(), folder.clone(), send.clone());
-        let worker = move || loop {
-            let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).next();
-            let Some((index, picture)) = job else { break };
-            let result = catch_unwind(|| load(&folder, &picture))
-                .unwrap_or_else(|_| Err("could not prepare the picture".to_owned()));
-            if send.send((index, finish(result))).is_err() {
+    if count == 0 {
+        return Vec::new();
+    }
+    let next = move || {
+        let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).next();
+        let Some((index, picture)) = job else { return false };
+        let result = catch_unwind(|| load(&folder, &picture))
+            .unwrap_or_else(|_| Err("could not prepare the picture".to_owned()));
+        send.send((index, finish(result))).is_ok()
+    };
+    let run = next.clone();
+    let start = move || {
+        for _ in 1..count.min(4) {
+            let job = run.clone();
+            if thread::Builder::new().spawn(move || while job() {}).is_err() {
                 break;
             }
-        };
-        if thread::Builder::new().spawn(worker).is_err() {
-            break;
+        }
+        while run() {}
+    };
+    if thread::Builder::new().spawn(start).is_err() {
+        while next() {
+            wait();
         }
     }
-    drop(send);
+    drop(next);
     let mut results: Vec<_> = (0..count).map(|_| None).collect();
     let mut pending = count;
     while pending != 0 {
