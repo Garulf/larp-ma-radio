@@ -86,7 +86,7 @@ fn run() {
     stations.extend(tape.clone().map(Station::podcasts));
     let jukebox = Jukebox::start(server, reception.clone(), Sender::clone(&say));
     if !carrier::attach(module, SharedDeck::clone(&deck), reception.clone()) {
-        return log("the game's sound code differs; nothing was changed");
+        return log("the game's sound code differs; no stations were added");
     }
     let board = SharedDeck::clone(&deck);
     let player = Player::new(stations, name, jukebox, reception, scenes.clone(), board);

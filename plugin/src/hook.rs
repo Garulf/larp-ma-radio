@@ -24,12 +24,7 @@ impl Original {
     ///
     /// # Safety
     /// `ours` must be a function that takes and gives what the game's does.
-    pub unsafe fn hook(
-        &'static self,
-        module: HMODULE,
-        game: Function,
-        ours: *const c_void,
-    ) -> bool {
+    unsafe fn hook(&'static self, module: HMODULE, game: Function, ours: *const c_void) -> bool {
         // SAFETY: ViceHook only hooks code that starts as expected, and `self` lives as long as
         // the hook.
         unsafe {
@@ -43,4 +38,20 @@ impl Original {
             ) != 0
         }
     }
+}
+
+/// # Safety
+/// Each detour must have the calling convention and signature of its target.
+pub unsafe fn attach(
+    module: HMODULE,
+    hooks: impl IntoIterator<Item = (&'static Original, Function, *const c_void)>,
+) -> bool {
+    crate::install::group(
+        hooks,
+        || vicehook::wait(0),
+        |(original, game, ours)| {
+            // SAFETY: the caller matched each detour to its target.
+            unsafe { original.hook(module, game, ours) }
+        },
+    )
 }

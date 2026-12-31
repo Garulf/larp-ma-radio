@@ -45,8 +45,13 @@ pub fn attach(module: HMODULE, deck: SharedDeck, reception: Reception) -> bool {
     SOUND.set(Sound { deck, reception, mixer }).is_ok()
         // SAFETY: both take and give what the game's functions do.
         && unsafe {
-            READ.hook(module, READ_SAMPLES, read_samples as *const c_void)
-                && SUBMIT.hook(module, SUBMIT_PIECE, submit_piece as *const c_void)
+            crate::hook::attach(
+                module,
+                [
+                    (&READ, READ_SAMPLES, read_samples as *const c_void),
+                    (&SUBMIT, SUBMIT_PIECE, submit_piece as *const c_void),
+                ],
+            )
         }
 }
 

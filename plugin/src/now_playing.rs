@@ -42,13 +42,21 @@ impl NowPlaying {
     /// Puts our answers in front of the game's own, if the game's code is as expected. `ours` are
     /// the keys of our stations.
     pub fn attach(module: HMODULE, ours: Range<u32>) -> Option<Self> {
-        OURS.set(ours).ok()?;
         // SAFETY: both of ours take and give what `Query` says, as the game's do.
         let hooked = unsafe {
-            GAME_SONG.hook(module, SONG_QUERY, answer_song as *const c_void)
-                && GAME_ARTIST.hook(module, ARTIST_QUERY, answer_artist as *const c_void)
+            crate::hook::attach(
+                module,
+                [
+                    (&GAME_SONG, SONG_QUERY, answer_song as *const c_void),
+                    (&GAME_ARTIST, ARTIST_QUERY, answer_artist as *const c_void),
+                ],
+            )
         };
-        hooked.then(|| Self { labels: SongLabels::new(FIRST_LABEL), current: None })
+        if !hooked {
+            return None;
+        }
+        OURS.set(ours).ok()?;
+        Some(Self { labels: SongLabels::new(FIRST_LABEL), current: None })
     }
 
     /// Shows a song for these radios, and the game's own texts for all others.

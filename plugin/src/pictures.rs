@@ -10,6 +10,7 @@ use larp_ma_radio::signatures::{
     CREATE_TEXTURE, PICTURE_FROM_TEXTURE, PICTURE_LOADED, PICTURE_SIZE, PIXEL_MEMORY, STORE_PICTURE,
 };
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use vicehook::sys;
 use windows_sys::Win32::Foundation::HMODULE;
@@ -67,6 +68,7 @@ enum Picture {
     Texture(u64),
 }
 
+static READY: AtomicBool = AtomicBool::new(false);
 static PICTURES: Mutex<Vec<Picture>> = Mutex::new(Vec::new());
 static STORE: Original = Original::new();
 static LOADED: Original = Original::new();
@@ -76,13 +78,20 @@ static SIZE: Original = Original::new();
 pub fn attach(module: HMODULE) -> bool {
     let base = base();
     let called = [PICTURE_FROM_TEXTURE, PIXEL_MEMORY, CREATE_TEXTURE];
-    called.iter().all(|function| function.is_there(read_memory, base))
+    let ready = called.iter().all(|function| function.is_there(read_memory, base))
         // SAFETY: each of ours takes and gives what the type of the game's function says.
         && unsafe {
-            STORE.hook(module, STORE_PICTURE, store_picture as *const c_void)
-                && SIZE.hook(module, PICTURE_SIZE, picture_size as *const c_void)
-                && LOADED.hook(module, PICTURE_LOADED, picture_loaded as *const c_void)
-        }
+            crate::hook::attach(
+                module,
+                [
+                    (&STORE, STORE_PICTURE, store_picture as *const c_void),
+                    (&SIZE, PICTURE_SIZE, picture_size as *const c_void),
+                    (&LOADED, PICTURE_LOADED, picture_loaded as *const c_void),
+                ],
+            )
+        };
+    READY.store(ready, Ordering::Release);
+    ready
 }
 
 /// Adds a picture as `artwork::prepare` makes it, and gives its key.
@@ -147,6 +156,9 @@ unsafe extern "system" fn picture_size(size: *mut [f32; 2], key: u64) {
 /// The texture for a key of ours, which is made when it is first asked for.
 fn texture_of(key: u64) -> Option<u64> {
     let index = usize::try_from(key.checked_sub(FIRST_KEY)?).ok()?;
+    if !READY.load(Ordering::Acquire) {
+        return None;
+    }
     let mut pictures = PICTURES.lock().unwrap_or_else(PoisonError::into_inner);
     let picture = pictures.get_mut(index)?;
     if let Picture::Pixels(pixels) = picture {
