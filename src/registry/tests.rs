@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 const MANAGER: u64 = 0x1000_0000;
@@ -18,6 +19,7 @@ struct FakeGame {
     regions: BTreeMap<u64, Vec<u8>>,
     tuned: u32,
     built: Vec<Descriptor>,
+    reads: Cell<usize>,
     writes: usize,
     failing_write: Option<usize>,
 }
@@ -42,6 +44,7 @@ impl FakeGame {
             regions: BTreeMap::from([(MANAGER, vec![0; 0x1000])]),
             tuned: NO_STATION,
             built: Vec::new(),
+            reads: Cell::new(0),
             writes: 0,
             failing_write: None,
         };
@@ -109,6 +112,7 @@ impl FakeGame {
 
 impl Game for FakeGame {
     fn read(&self, address: u64, out: &mut [u8]) -> bool {
+        self.reads.set(self.reads.get() + 1);
         let Some((start, region)) = self.regions.range(..=address).next_back() else {
             return false;
         };
@@ -337,4 +341,25 @@ fn failed_write_restores_the_table() {
         assert_eq!(result, Err(Refusal::WriteFailed { restored: true }));
         assert_eq!(game.regions[&MANAGER], before, "write {failing}");
     }
+}
+
+#[test]
+fn a_station_hint_must_still_be_in_the_table_and_have_the_same_key() {
+    let mut game = FakeGame::new(22);
+    let old = find(&game, CARRIER);
+    assert_eq!(game.reads.replace(0), 3 + 2 * (CARRIER_SLOT + 1));
+    assert_eq!(find_again(&game, CARRIER, old), old);
+    assert_eq!(game.reads.replace(0), 3 + 2);
+
+    let replacement = stock_station(STOCK_COUNT);
+    game.place_station(replacement, descriptor(CARRIER, 0x101, 1000, 1));
+    game.poke(TABLE + CARRIER_SLOT as u64 * 8, &replacement.to_le_bytes());
+    assert_eq!(find_again(&game, CARRIER, old), Some(replacement));
+
+    game.load_stock_table(22);
+    game.place_station(stock_station(CARRIER_SLOT), descriptor(123, 0x101, 1000, 1));
+    game.place_station(stock_station(5), descriptor(CARRIER, 0x101, 1000, 1));
+    assert_eq!(find_again(&game, CARRIER, old), Some(stock_station(5)));
+    game.poke(TOTAL, &0u32.to_le_bytes());
+    assert_eq!(find_again(&game, CARRIER, old), None);
 }

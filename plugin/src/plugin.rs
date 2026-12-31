@@ -132,6 +132,7 @@ fn run() {
 #[derive(Default)]
 struct TableWatcher {
     registry: Registry,
+    podcasts: Option<u64>,
     last_outcome: Option<Outcome>,
     wheel: Wheel,
     /// What to put on the wheel's list, until the game refuses it.
@@ -153,7 +154,8 @@ impl TableWatcher {
             }
         }
         let outcome = result.map_err(|refusal| format!("{refusal:?}"))?;
-        carrier::stations_are(self.registry.stations(), registry::find(game, podcasts::STATION));
+        self.podcasts = registry::find_again(game, podcasts::STATION, self.podcasts);
+        carrier::stations_are(self.registry.stations(), self.podcasts);
         if self.last_outcome != Some(outcome) {
             log(&format!("{outcome:?}, {} stations unlocked", game.unlocked_count()));
             self.last_outcome = Some(outcome);
