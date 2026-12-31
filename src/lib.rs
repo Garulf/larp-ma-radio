@@ -19,6 +19,7 @@ pub mod signatures;
 pub mod song;
 pub mod speaker;
 pub mod station;
+pub mod streams;
 pub mod tape;
 pub mod taps;
 pub mod tiles;
