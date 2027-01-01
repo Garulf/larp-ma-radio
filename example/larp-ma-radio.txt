@@ -1,7 +1,10 @@
-# Replace the address and both links with your own.
+# Replace the address and the links with your own.
 @server = http://music.example.org:8095
 @speaker = Car radio
 
 # Leave these lines out for your favorites and smart playlists.
 @playlist = http://music.example.org:8095/#/playlists/library/12
 @playlist = http://music.example.org:8095/#/playlists/library/34
+
+# Live radio stations go in the same list.
+@radio = http://music.example.org:8095/#/radios/library/5
