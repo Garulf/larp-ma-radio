@@ -112,18 +112,14 @@ impl Player {
         *self.deck.lock().unwrap() = Deck {
             on_air: station.filter(|_| is_heard && is_on),
             level: self.reception.level(),
-            loudness: self.loudness_of(station),
-            song: station.zip(status.and_then(|status| self.song(status))),
+            loudness: loudness_of(media.as_ref()),
+            song: station.zip(status.and_then(|status| self.song(media.as_ref(), status))),
         };
     }
 
     fn is_on(&self, station: usize) -> bool {
         let media = self.stations.get(station).and_then(Station::media);
         media.is_some_and(|media| self.jukebox.status(&media) == Status::On)
-    }
-
-    fn loudness_of(&self, station: Option<usize>) -> Loudness {
-        self.tape_of(station).map_or(Loudness::MUSIC, |_| Loudness::PODCAST)
     }
 
     fn tape_of(&self, station: Option<usize>) -> Option<&crate::tape::Tape> {
@@ -150,8 +146,10 @@ impl Player {
     }
 
     /// What is on, or else why nothing is heard.
-    fn song(&self, status: Status) -> Option<Song> {
+    fn song(&self, media: Option<&Media>, status: Status) -> Option<Song> {
         match status {
+            // Between its songs a radio station has nothing to show.
+            Status::On if matches!(media, Some(Media::Radio(_))) => self.reception.song(),
             Status::On => self.reception.song().or_else(tuning_in),
             Status::Starting => tuning_in(),
             Status::Silent => {
@@ -159,6 +157,14 @@ impl Player {
             }
             Status::Failed(problem) => Song::new("Can't be played", &problem),
         }
+    }
+}
+
+fn loudness_of(media: Option<&Media>) -> Loudness {
+    match media {
+        Some(Media::Episode(_)) => Loudness::PODCAST,
+        Some(Media::Radio(_)) => Loudness::BROADCAST,
+        Some(Media::Playlist(_)) | None => Loudness::MUSIC,
     }
 }
 

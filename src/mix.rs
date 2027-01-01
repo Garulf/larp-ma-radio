@@ -29,6 +29,8 @@ pub struct Loudness {
 impl Loudness {
     /// About what the game's own stations have.
     pub const MUSIC: Self = Self { goal: 0.17, least_gain: 0.55, most_gain: 1.45 };
+    /// As loud as music, but some radio stations arrive very quiet.
+    pub const BROADCAST: Self = Self { most_gain: 3.0, ..Self::MUSIC };
     /// The game plays its podcast station 2 dB below ours, and some podcasts arrive very quiet.
     pub const PODCAST: Self = Self { goal: 0.214, least_gain: 0.55, most_gain: 3.0 };
 

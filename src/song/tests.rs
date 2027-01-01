@@ -42,3 +42,11 @@ fn songs_after_each_other_never_share_a_label() {
     let used = 1000..1000 + SongLabels::COUNT;
     assert!(given.iter().all(|(title, artist)| used.contains(title) && used.contains(artist)));
 }
+
+#[test]
+fn what_a_radio_station_notes_about_its_jingles_is_no_song() {
+    let jingle = r#"- text="WXYZ - TOH - (Gen/iHR/Preset)" song_spot="T" length="00:00:15""#;
+    assert_eq!(read(jingle, ""), None);
+    assert_eq!(read(jingle, "Pop FM"), None);
+    assert_eq!(read(r#"text="WXYZ"#, ""), None);
+}

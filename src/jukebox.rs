@@ -21,6 +21,7 @@ const LOOK_AGAIN: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Media {
     Playlist(String),
+    Radio(String),
     Episode(Order),
 }
 
@@ -93,6 +94,7 @@ impl Jukebox {
             ours: None,
             turn: None,
             started: None,
+            is_held: false,
         };
         std::thread::spawn(move || worker.run());
         Self { shared, reception }
@@ -159,11 +161,17 @@ struct Worker {
     turn: Option<u32>,
     /// When something was last started, and how many streams there had been.
     started: Option<(Instant, u32)>,
+    /// The player has paused the broadcast. After a while the server says that it is over.
+    is_held: bool,
 }
 
 enum Ours {
-    Station { uri: String, program: Program },
-    Episode(String),
+    Station {
+        uri: String,
+        program: Program,
+    },
+    /// An episode or a radio station.
+    Single(String),
 }
 
 impl Ours {
@@ -172,7 +180,7 @@ impl Ours {
             Self::Station { program, .. } => {
                 program.has(&queue.song_ids) && program.length() == queue.length
             }
-            Self::Episode(uri) => queue.holds.as_ref() == Some(uri),
+            Self::Single(uri) => queue.holds.as_ref() == Some(uri),
         }
     }
 }
@@ -203,8 +211,10 @@ impl Worker {
                 continue;
             }
             (retry, last_problem) = (FIRST_RETRY, None);
-            while !self.shared.wait_for_change(&wish, LOOK_AGAIN) && self.reception.link() == link {
-            }
+            while !self.shared.wait_for_change(&wish, LOOK_AGAIN)
+                && self.reception.link() == link
+                && !self.has_broken_off(wish.as_ref())
+            {}
         }
     }
 
@@ -227,6 +237,7 @@ impl Worker {
         }
         match media {
             Media::Playlist(uri) => self.join(queue, uri),
+            Media::Radio(uri) => self.tune_in(queue, uri),
             Media::Episode(order) => self.play_episode(queue, order),
         }
     }
@@ -264,6 +275,41 @@ impl Worker {
         self.start(&queue, place)
     }
 
+    /// Tunes in to a broadcast. After a pause it is started anew, since it has moved on.
+    fn tune_in(&mut self, queue: Queue, station: &str) -> Result<Outcome, String> {
+        if queue.holds.as_deref() == Some(station) {
+            // For a moment after our own pause the server still says that it plays.
+            let was_paused = self.started.is_none() && self.holds_ours(&queue);
+            if queue.is_playing && !was_paused {
+                return Ok(Outcome::Going);
+            }
+            if let Some(before) = self.sound_is_coming() {
+                return Ok(Outcome::After(before));
+            }
+        }
+        self.reception.set_song(None);
+        let before = self.reception.streams();
+        // It may start even if the answer gets lost.
+        self.ours = Some(Ours::Single(station.to_owned()));
+        self.server.play(&queue.id, station)?;
+        self.has_started(before);
+        Ok(Outcome::After(before))
+    }
+
+    /// Whether the broadcast that is wished for has ended by itself. One that was started only a
+    /// moment ago is given some time, so that one that always fails is not started all the time.
+    fn has_broken_off(&mut self, wish: Option<&Wish>) -> bool {
+        let Some(Wish { media: Media::Radio(station), .. }) = wish else { return false };
+        let is_new = self.started.is_some_and(|(at, _)| at.elapsed() < SOUND_TAKES);
+        if is_new || self.reception.is_streaming() {
+            self.is_held = false;
+            return false;
+        }
+        let Ok(queue) = self.look() else { return false };
+        self.is_held |= !queue.is_playing && !queue.is_over;
+        queue.is_over && !self.is_held && queue.holds.as_ref() == Some(station)
+    }
+
     fn start(&mut self, queue: &Queue, place: (usize, u32)) -> Result<Outcome, String> {
         let before = self.reception.streams();
         self.server.start(&queue.id, place.0, place.1)?;
@@ -273,6 +319,7 @@ impl Worker {
 
     fn has_started(&mut self, streams_before: u32) {
         self.started = Some((Instant::now(), streams_before));
+        self.is_held = false;
     }
 
     /// The number of streams before the one that was asked for, while it has not come.
@@ -290,7 +337,7 @@ impl Worker {
         let before = self.reception.streams();
         self.server.go_on(&queue.id)?;
         self.has_started(before);
-        self.ours = queue.holds.map(Ours::Episode);
+        self.ours = queue.holds.map(Ours::Single);
         Ok(Outcome::After(before))
     }
 
@@ -308,7 +355,7 @@ impl Worker {
         if !is_in {
             self.server.play(&queue.id, &order.uri)?;
         }
-        self.ours = Some(Ours::Episode(order.uri.clone()));
+        self.ours = Some(Ours::Single(order.uri.clone()));
         let before = self.reception.streams();
         self.server.seek(&queue.id, from)?;
         self.has_started(before);

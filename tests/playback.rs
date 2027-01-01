@@ -34,6 +34,7 @@ const VOID: usize = 0;
 const BASS: usize = 1;
 const PODCASTS: usize = 2;
 const MISSING: usize = 3;
+const LIVE: usize = 4;
 
 const FIRST: u32 = 1;
 const SECOND: u32 = 2;
@@ -47,6 +48,8 @@ struct Server {
     /// Songs start only a while after the server said so.
     is_late: Arc<AtomicBool>,
     was_looked_at: Arc<AtomicBool>,
+    /// The next thing that is put on starts, but the answer says otherwise.
+    loses_answer: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -57,10 +60,15 @@ struct Queue {
     length: usize,
     seconds: f32,
     since: Option<Instant>,
+    /// Nothing is left to play, as opposed to a pause.
+    is_over: bool,
+    paused: Option<Instant>,
 }
 
 /// Later than the radio lets go of a station that it has left.
 const LATE: Duration = Duration::from_millis(5600);
+/// How long the server still says "playing" after a pause.
+const STALE: Duration = Duration::from_millis(300);
 
 impl Server {
     fn start() -> (Self, Api) {
@@ -72,6 +80,7 @@ impl Server {
             asked: Arc::default(),
             is_late: Arc::default(),
             was_looked_at: Arc::default(),
+            loses_answer: Arc::default(),
         };
         server.reception.connected("key".to_owned());
         let answering = server.clone();
@@ -112,7 +121,12 @@ impl Server {
             }
             "player_queues/get" => {
                 self.was_looked_at.store(true, Ordering::Relaxed);
-                let state = if queue.since.is_some() { "playing" } else { "paused" };
+                let state = match (queue.since, queue.is_over) {
+                    (Some(_), _) => "playing",
+                    (None, true) => "idle",
+                    _ if queue.paused.is_some_and(|at| at.elapsed() < STALE) => "playing",
+                    (None, false) => "paused",
+                };
                 let song =
                     json!({"uri": queue.holds, "provider_mappings": [{"item_id": queue.holds}]});
                 let item = json!({"media_item": song});
@@ -154,6 +168,9 @@ impl Server {
                 note(format!("play {uri}"));
                 *queue = Queue { holds: Some(uri.to_owned()), length: 1, ..Queue::default() };
                 self.play(&mut queue);
+                if self.loses_answer.swap(false, Ordering::Relaxed) {
+                    return None;
+                }
             }
             "player_queues/seek" => {
                 note(format!("seek {}", args["position"]));
@@ -166,6 +183,7 @@ impl Server {
             }
             "player_queues/pause" => {
                 note("pause".to_owned());
+                queue.paused = Some(Instant::now());
                 self.reception.stream_ended();
                 queue.seconds += queue.since.take().unwrap().elapsed().as_secs_f32();
             }
@@ -192,6 +210,13 @@ impl Server {
         let mut queue = self.queue.lock().unwrap();
         *queue = Queue { holds: Some(uri.to_owned()), length: 1, ..Queue::default() };
         self.play(&mut queue);
+    }
+
+    /// What is on ends, and nothing follows.
+    fn break_off(&self) {
+        let mut queue = self.queue.lock().unwrap();
+        (queue.since, queue.is_over) = (None, true);
+        self.reception.stream_ended();
     }
 
     /// What was asked for since the last time.
@@ -247,6 +272,7 @@ impl Car {
             Station::playlist("Bass", "library://playlist/bass"),
             Station::podcasts(Arc::clone(&tape)),
             Station::playlist("Missing", "library://playlist/missing"),
+            Station::radio("Live", "library://radio/live"),
         ];
         let jukebox = Jukebox::start(api, reception.clone(), say);
         let name = "GTA VI".to_owned();
@@ -613,4 +639,107 @@ fn an_episode_goes_on_where_it_was_after_a_playlist() {
     car.tune(PODCASTS);
     car.wait_for_lines("pod1", "Test");
     assert_eq!(car.server.asked(), ["play pod1", "seek 301"]);
+}
+
+const PLAY_LIVE: &str = "play library://radio/live";
+
+#[test]
+fn a_radio_station_is_joined_live_every_time() {
+    let mut car = Car::on(LIVE);
+    car.wait_until_heard();
+    car.wait_for_lines("library://radio/live", "Test");
+    assert_eq!(car.deck.lock().unwrap().loudness, Loudness::BROADCAST);
+    car.tune_away();
+    wait_for("the pause", || {
+        car.step();
+        !car.server.is_playing()
+    });
+    car.tune(LIVE);
+    car.wait_until_heard();
+    assert_eq!(car.server.asked(), [PLAY_LIVE, "pause", PLAY_LIVE]);
+}
+
+#[test]
+fn a_radio_station_takes_turns_with_playlists_and_podcasts() {
+    let mut car = Car::on(LIVE);
+    car.wait_until_heard();
+    car.tune(VOID);
+    car.wait_for_lines("void", "Test");
+    car.tune(LIVE);
+    car.wait_for_lines("library://radio/live", "Test");
+    car.tape.play(FIRST, Instant::now());
+    car.tune(PODCASTS);
+    car.wait_for_lines("pod1", "Test");
+    car.tune(LIVE);
+    car.wait_for_lines("library://radio/live", "Test");
+    let asked =
+        [PLAY_LIVE, "songs of void", "join void", PLAY_LIVE, "play pod1", "seek 60", PLAY_LIVE];
+    assert_eq!(car.server.asked(), asked);
+}
+
+#[test]
+fn a_radio_station_without_a_song_shows_only_its_name() {
+    let mut car = Car::on(LIVE);
+    car.wait_until_heard();
+    car.server.reception.set_song(None);
+    car.hear();
+    assert_eq!(car.lines(), None);
+}
+
+#[test]
+fn a_broadcast_that_breaks_off_comes_back_but_is_not_hammered() {
+    let mut car = Car::on(LIVE);
+    car.wait_until_heard();
+    car.server.break_off();
+    car.drive_for(3000);
+    assert_eq!(car.server.asked(), [PLAY_LIVE], "it has only just been started");
+    let start = Instant::now();
+    while car.hear() <= AUDIBLE {
+        assert!(start.elapsed() < Duration::from_secs(12), "it never came back");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(car.server.asked(), [PLAY_LIVE]);
+}
+
+#[test]
+fn a_broadcast_that_the_player_pauses_stays_paused() {
+    let mut car = Car::on(LIVE);
+    car.wait_until_heard();
+    car.server.queue.lock().unwrap().since = None;
+    car.server.reception.stream_ended();
+    car.drive_for(11000);
+    // The server lets go of what has been paused for half a minute.
+    car.server.queue.lock().unwrap().is_over = true;
+    car.drive_for(1500);
+    assert_eq!(car.server.asked(), [PLAY_LIVE]);
+    car.wait_for_lines("Nothing is playing", "Play something on GTA VI");
+}
+
+#[test]
+fn a_broadcast_whose_answer_was_lost_is_still_ours_to_stop() {
+    let mut car = Car::on(VOID);
+    car.wait_until_heard();
+    car.server.loses_answer.store(true, Ordering::Relaxed);
+    car.tune(LIVE);
+    car.wait_for_lines("library://radio/live", "Test");
+    car.tune_away();
+    wait_for("the pause", || {
+        car.step();
+        !car.server.is_playing()
+    });
+}
+
+#[test]
+fn coming_back_just_as_a_broadcast_is_paused_starts_it_anew() {
+    let mut car = Car::on(LIVE);
+    car.wait_until_heard();
+    car.tune_away();
+    wait_for("the pause", || {
+        car.step();
+        !car.server.is_playing()
+    });
+    car.tune(LIVE);
+    car.step();
+    car.wait_until_heard();
+    assert_eq!(car.server.asked(), [PLAY_LIVE, "pause", PLAY_LIVE]);
 }
