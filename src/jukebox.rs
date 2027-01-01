@@ -278,7 +278,9 @@ impl Worker {
     /// Tunes in to a broadcast. After a pause it is started anew, since it has moved on.
     fn tune_in(&mut self, queue: Queue, station: &str) -> Result<Outcome, String> {
         if queue.holds.as_deref() == Some(station) {
-            if queue.is_playing {
+            // For a moment after our own pause the server still says that it plays.
+            let was_paused = self.started.is_none() && self.holds_ours(&queue);
+            if queue.is_playing && !was_paused {
                 return Ok(Outcome::Going);
             }
             if let Some(before) = self.sound_is_coming() {
@@ -287,8 +289,9 @@ impl Worker {
         }
         self.reception.set_song(None);
         let before = self.reception.streams();
-        self.server.play(&queue.id, station)?;
+        // It may start even if the answer gets lost.
         self.ours = Some(Ours::Single(station.to_owned()));
+        self.server.play(&queue.id, station)?;
         self.has_started(before);
         Ok(Outcome::After(before))
     }
