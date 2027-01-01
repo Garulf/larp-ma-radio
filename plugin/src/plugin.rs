@@ -12,7 +12,7 @@ use larp_ma_radio::podcasts;
 use larp_ma_radio::reception::Reception;
 use larp_ma_radio::registry::{self, NewStation, Outcome, Registry};
 use larp_ma_radio::speaker::Speaker;
-use larp_ma_radio::station::{Station, left_out, playlist_stations};
+use larp_ma_radio::station::{Station, left_out, library_stations};
 use larp_ma_radio::tape::Tape;
 use larp_ma_radio::tiles::{Tile, Wheel};
 use std::ffi::OsString;
@@ -45,7 +45,7 @@ fn run() {
     let Some((module, folder)) = own_module() else {
         return log("the mod's folder is unknown; nothing was changed");
     };
-    let (server, speaker, playlists) = match find_server(&folder) {
+    let (server, speaker, chosen) = match find_server(&folder) {
         Ok(found) => found,
         Err(problem) => return log(&format!("{problem}; nothing was changed")),
     };
@@ -60,7 +60,7 @@ fn run() {
         let (reception, say) = (reception.clone(), Sender::clone(&say));
         move || speaker.run(reception, say)
     });
-    let (mut stations, mut shows) = read_lineup(&server, playlists);
+    let (mut stations, mut shows) = read_lineup(&server, chosen);
     log(&format!("game code matches; adding {} station(s)", stations.len()));
 
     let scenes = SceneBoard::default();
@@ -184,16 +184,14 @@ fn follow_game(mut player: Player, settings: Settings) {
     }
 }
 
-/// Music Assistant, the speaker the game is to be and the chosen playlists, as the player's files
-/// say.
+/// Music Assistant, the speaker the game is to be and the chosen stations, as the player's files say.
 fn find_server(folder: &Path) -> Result<(Server, Speaker, Vec<String>), String> {
-    let Config { server, speaker, playlists, problems } =
-        config::parse(&read_text(folder, CONFIG)?);
+    let Config { server, speaker, stations, problems } = config::parse(&read_text(folder, CONFIG)?);
     problems.iter().for_each(|problem| log(&format!("{CONFIG} {problem}")));
     let address = server.ok_or_else(|| format!("{CONFIG} needs @server"))?;
     let server = Server::new(address.clone(), &read_text(folder, TOKEN_FILE)?)?;
     let key_file = folder.join(KEY_FILE);
-    Ok((server, Speaker { server: address, name: speaker, key_file }, playlists))
+    Ok((server, Speaker { server: address, name: speaker, key_file }, stations))
 }
 
 fn read_text(folder: &Path, file: &str) -> Result<String, String> {
@@ -208,12 +206,12 @@ fn read_lineup(
     chosen: Vec<String>,
 ) -> (Vec<Station>, Option<Vec<podcasts::Show>>) {
     let deadline = Instant::now() + PATIENCE_FOR_SERVER;
-    let playlists = in_background(server.clone(), {
+    let stations = in_background(server.clone(), {
         let chosen = chosen.clone();
-        move |server| playlist_stations(server, &chosen)
+        move |server| library_stations(server, &chosen)
     });
     let podcasts = in_background(server.clone(), Server::podcasts);
-    let stations = wait_for("playlists", playlists, deadline);
+    let stations = wait_for("stations", stations, deadline);
     for uri in stations.iter().flat_map(|stations| left_out(&chosen, stations)) {
         log(&format!(
             "{uri} is no station: Music Assistant does not have it, or there are too many"

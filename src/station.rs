@@ -2,7 +2,7 @@
 //! A station of ours: something that Music Assistant plays on the game's speaker.
 
 use crate::jukebox::Media;
-use crate::music_assistant::{Playlist, Server};
+use crate::music_assistant::{LibraryItem, RADIO, Server};
 use crate::tape::Tape;
 use std::sync::Arc;
 
@@ -17,42 +17,53 @@ pub struct Station {
 
 enum Source {
     Playlist(String),
+    Radio(String),
     Podcasts(Arc<Tape>),
 }
 
-/// The chosen playlists of the server as stations, or its favorites if none is chosen.
-pub fn playlist_stations(server: &Server, chosen: &[String]) -> Result<Vec<Station>, String> {
-    let mut playlists = server.playlists(chosen)?;
-    playlists.truncate(MAX_STATIONS);
-    let mut stations = Vec::with_capacity(playlists.len());
-    for some in playlists.chunks(COVERS_AT_ONCE) {
+/// The chosen playlists and radio stations of the server, or its favorite playlists if none is
+/// chosen.
+pub fn library_stations(server: &Server, chosen: &[String]) -> Result<Vec<Station>, String> {
+    let mut lineup = server.lineup(chosen)?;
+    lineup.truncate(MAX_STATIONS);
+    let mut stations = Vec::with_capacity(lineup.len());
+    for some in lineup.chunks(COVERS_AT_ONCE) {
         let covers: Vec<_> = std::thread::scope(|scope| {
-            let ask = |playlist| scope.spawn(move || server.cover(playlist));
+            let ask = |item| scope.spawn(move || server.cover(item));
             let threads: Vec<_> = some.iter().map(ask).collect();
             threads.into_iter().map(|thread| thread.join().ok().flatten()).collect()
         });
-        let station = |(playlist, cover): (&Playlist, _)| Station {
-            cover,
-            ..Station::playlist(&playlist.name, &playlist.uri)
-        };
+        let station =
+            |(item, cover): (&LibraryItem, _)| Station { cover, ..Station::from_library(item) };
         stations.extend(some.iter().zip(covers).map(station));
     }
     Ok(stations)
 }
 
-/// The chosen playlists that none of the stations plays.
+/// The chosen playlists and radio stations that none of the stations plays.
 pub fn left_out<'a>(chosen: &'a [String], stations: &[Station]) -> Vec<&'a String> {
     let is_on = |uri: &&String| {
-        let plays =
-            |station: &Station| matches!(&station.source, Source::Playlist(on) if on == *uri);
+        let plays = |station: &Station| match &station.source {
+            Source::Playlist(on) | Source::Radio(on) => on == *uri,
+            Source::Podcasts(_) => false,
+        };
         stations.iter().any(plays)
     };
     chosen.iter().filter(|uri| !is_on(uri)).collect()
 }
 
 impl Station {
+    fn from_library(item: &LibraryItem) -> Self {
+        let kind = if item.uri.starts_with(RADIO) { Self::radio } else { Self::playlist };
+        kind(&item.name, &item.uri)
+    }
+
     pub fn playlist(name: &str, uri: &str) -> Self {
         Self { name: name.to_owned(), cover: None, source: Source::Playlist(uri.to_owned()) }
+    }
+
+    pub fn radio(name: &str, uri: &str) -> Self {
+        Self { name: name.to_owned(), cover: None, source: Source::Radio(uri.to_owned()) }
     }
 
     /// The station that plays what is on the tape.
@@ -72,6 +83,7 @@ impl Station {
     pub fn media(&self) -> Option<Media> {
         match &self.source {
             Source::Playlist(uri) => Some(Media::Playlist(uri.clone())),
+            Source::Radio(uri) => Some(Media::Radio(uri.clone())),
             Source::Podcasts(tape) => tape.order().map(Media::Episode),
         }
     }

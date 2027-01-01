@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The parts of Music Assistant's API that find playlists and podcasts and play them on a speaker.
+//! The parts of Music Assistant's API that find playlists, radio stations and podcasts and play
+//! them on a speaker.
 
 use crate::clock::Track;
 use crate::http::{self, Address};
@@ -7,13 +8,17 @@ use crate::podcasts::{Episode, MOST_EPISODES, MOST_SHOWS, Numbers, Show};
 use crate::song::line;
 use serde_json::{Value, json};
 
+/// What the links of the library's playlists and radio stations begin with.
+pub const PLAYLIST: &str = "library://playlist/";
+pub const RADIO: &str = "library://radio/";
 const API: &str = "/api";
 const LIST: &str = "music/playlists/library_items";
+const RADIOS: &str = "music/radios/library_items";
 const PODCASTS: &str = "music/podcasts/library_items";
 const SONGS: &str = "music/playlists/playlist_tracks";
 const EPISODES: &str = "music/podcasts/podcast_episodes";
 const SMART: &str = "smart_playlist";
-const MOST_PLAYLISTS: u32 = 500;
+const MOST_ITEMS: u32 = 500;
 const COVER_SIZE: u32 = 512;
 
 /// The server and the access token to use it with. The token must never reach the log.
@@ -23,8 +28,9 @@ pub struct Server {
     token: String,
 }
 
+/// A playlist or radio station.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Playlist {
+pub struct LibraryItem {
     pub name: String,
     pub uri: String,
     /// What the server calls its cover.
@@ -36,6 +42,8 @@ pub struct Playlist {
 pub struct Queue {
     pub id: String,
     pub is_playing: bool,
+    /// It has come to its end, or what was on broke off. A pause is something else.
+    pub is_over: bool,
     /// The playlist it was filled from, or else the one thing that is on.
     pub holds: Option<String>,
     /// What the services call the song that is on, if it was not filled from a playlist.
@@ -53,19 +61,25 @@ impl Server {
         Ok(Self { address, token: token.to_owned() })
     }
 
-    /// The chosen playlists in their order. If none is chosen, the favorite ones and then the smart
-    /// ones that are not among them.
-    pub fn playlists(&self, chosen: &[String]) -> Result<Vec<Playlist>, String> {
+    /// The chosen playlists and radio stations in their order. If none is chosen, the favorite
+    /// playlists and then the smart ones that are not among them.
+    pub fn lineup(&self, chosen: &[String]) -> Result<Vec<LibraryItem>, String> {
         if !chosen.is_empty() {
-            let all = self.ask(LIST, json!({"limit": MOST_PLAYLISTS}))?;
-            let find = |uri: &String| entries(&all).find(|playlist| playlist["uri"] == **uri);
-            return Ok(chosen.iter().filter_map(find).filter_map(Playlist::read).collect());
+            let all_of = |list, kind| match chosen.iter().any(|uri| uri.starts_with(kind)) {
+                true => self.ask(list, json!({"limit": MOST_ITEMS})),
+                false => Ok(Value::Null),
+            };
+            let (playlists, radios) = (all_of(LIST, PLAYLIST)?, all_of(RADIOS, RADIO)?);
+            let find = |uri: &String| {
+                entries(&playlists).chain(entries(&radios)).find(|item| item["uri"] == **uri)
+            };
+            return Ok(chosen.iter().filter_map(find).filter_map(LibraryItem::read).collect());
         }
-        let favorites = self.ask(LIST, json!({"favorite": true, "limit": MOST_PLAYLISTS}))?;
-        let all = self.ask(LIST, json!({"limit": MOST_PLAYLISTS}))?;
+        let favorites = self.ask(LIST, json!({"favorite": true, "limit": MOST_ITEMS}))?;
+        let all = self.ask(LIST, json!({"limit": MOST_ITEMS}))?;
         let smart = entries(&all).filter(|playlist| is_smart(playlist));
-        let mut playlists: Vec<Playlist> = Vec::new();
-        for playlist in entries(&favorites).chain(smart).filter_map(Playlist::read) {
+        let mut playlists: Vec<LibraryItem> = Vec::new();
+        for playlist in entries(&favorites).chain(smart).filter_map(LibraryItem::read) {
             if !playlists.iter().any(|known| known.uri == playlist.uri) {
                 playlists.push(playlist);
             }
@@ -131,6 +145,7 @@ impl Server {
         Ok(Queue {
             id,
             is_playing: queue["state"] == "playing",
+            is_over: queue["state"] == "idle",
             holds: source.as_str().or(on["uri"].as_str()).map(str::to_owned),
             song_ids: if source.is_null() { ids_of(on) } else { Vec::new() },
             length: queue["items"].as_u64().unwrap_or(0) as usize,
@@ -173,7 +188,7 @@ impl Server {
         self.ask("player_queues/crossfade", crossfade).map(drop)
     }
 
-    /// Fills a queue with one episode and starts it.
+    /// Fills a queue with one episode or radio station and starts it.
     pub fn play(&self, queue: &str, uri: &str) -> Result<(), String> {
         let media = json!({
             "queue_id": queue, "media": uri, "option": "replace", "shuffle": false,
@@ -219,9 +234,9 @@ impl Server {
         Err(format!("Music Assistant: {problem}"))
     }
 
-    /// The picture the server shows for a playlist.
-    pub fn cover(&self, playlist: &Playlist) -> Option<Vec<u8>> {
-        self.picture(playlist.cover.as_deref())
+    /// The picture the server shows for a playlist or radio station.
+    pub fn cover(&self, item: &LibraryItem) -> Option<Vec<u8>> {
+        self.picture(item.cover.as_deref())
     }
 
     fn picture(&self, id: Option<&str>) -> Option<Vec<u8>> {
@@ -232,7 +247,7 @@ impl Server {
     }
 }
 
-impl Playlist {
+impl LibraryItem {
     fn read(entry: &Value) -> Option<Self> {
         let text = |value: &Value| Some(value.as_str()?.to_owned());
         Some(Self {

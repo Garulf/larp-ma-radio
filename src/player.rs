@@ -113,7 +113,7 @@ impl Player {
             on_air: station.filter(|_| is_heard && is_on),
             level: self.reception.level(),
             loudness: self.loudness_of(station),
-            song: station.zip(status.and_then(|status| self.song(status))),
+            song: station.zip(status.and_then(|status| self.song(media.as_ref(), status))),
         };
     }
 
@@ -150,8 +150,10 @@ impl Player {
     }
 
     /// What is on, or else why nothing is heard.
-    fn song(&self, status: Status) -> Option<Song> {
+    fn song(&self, media: Option<&Media>, status: Status) -> Option<Song> {
         match status {
+            // Between its songs a radio station has nothing to show.
+            Status::On if matches!(media, Some(Media::Radio(_))) => self.reception.song(),
             Status::On => self.reception.song().or_else(tuning_in),
             Status::Starting => tuning_in(),
             Status::Silent => {

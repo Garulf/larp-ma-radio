@@ -13,7 +13,7 @@ use larp_ma_radio::player::{Player, SceneBoard, SharedDeck};
 use larp_ma_radio::reception::Reception;
 use larp_ma_radio::scene::{CarRadio, Scene};
 use larp_ma_radio::speaker::Speaker;
-use larp_ma_radio::station::{Station, playlist_stations};
+use larp_ma_radio::station::{Station, library_stations};
 use larp_ma_radio::tape::Tape;
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -45,7 +45,7 @@ fn main() {
         move || speaker.run(reception, say)
     });
     let tape = Arc::new(Tape::new(server.podcasts().expect("the podcasts")));
-    let mut stations = playlist_stations(&server, &settings.playlists).expect("the playlists");
+    let mut stations = library_stations(&server, &settings.stations).expect("the stations");
     let names: Vec<String> = stations.iter().map(|station| station.name.clone()).collect();
     println!("stations {names:?}, podcasts {}", tape.shows().len());
     let podcasts = stations.len();
