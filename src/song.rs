@@ -14,6 +14,9 @@ pub struct Song {
 impl Song {
     /// None if there is nothing to show.
     pub fn new(title: &str, artist: &str) -> Option<Self> {
+        if is_cart(title) || is_cart(artist) {
+            return None;
+        }
         let (title, artist) = (line(title), line(artist));
         match (title.is_empty(), artist.is_empty()) {
             (true, true) => None,
@@ -21,6 +24,11 @@ impl Song {
             _ => Some(Self { title, artist }),
         }
     }
+}
+
+/// The notes that iHeart's stations send with their jingles instead of a title.
+fn is_cart(text: &str) -> bool {
+    text.contains("song_spot=") || text.trim_start().starts_with("text=\"")
 }
 
 /// Gives each new song labels the game has not just shown, so that it looks the text up again.
