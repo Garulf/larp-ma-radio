@@ -173,3 +173,9 @@ fn a_loud_moment_is_held_down_without_a_jump() {
     assert!(jump < 0.02, "{jump}");
     assert!(gains[gains.len() - 1] > 0.99, "lets go again");
 }
+
+#[test]
+fn a_quiet_broadcast_is_as_loud_as_music() {
+    let (broadcast, music) = (steady_as(Loudness::BROADCAST, 0.09), steady(0.28));
+    assert!((broadcast / music - 1.0).abs() < 0.1, "{broadcast} {music}");
+}

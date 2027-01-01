@@ -637,7 +637,7 @@ fn a_radio_station_is_joined_live_every_time() {
     let mut car = Car::on(LIVE);
     car.wait_until_heard();
     car.wait_for_lines("library://radio/live", "Test");
-    assert_eq!(car.deck.lock().unwrap().loudness, Loudness::MUSIC);
+    assert_eq!(car.deck.lock().unwrap().loudness, Loudness::BROADCAST);
     car.tune_away();
     wait_for("the pause", || {
         car.step();
@@ -696,7 +696,10 @@ fn a_broadcast_that_the_player_pauses_stays_paused() {
     car.wait_until_heard();
     car.server.queue.lock().unwrap().since = None;
     car.server.reception.stream_ended();
-    car.drive_for(12000);
+    car.drive_for(11000);
+    // The server lets go of what has been paused for half a minute.
+    car.server.queue.lock().unwrap().is_over = true;
+    car.drive_for(1500);
     assert_eq!(car.server.asked(), [PLAY_LIVE]);
     car.wait_for_lines("Nothing is playing", "Play something on GTA VI");
 }

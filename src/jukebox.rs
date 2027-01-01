@@ -94,6 +94,7 @@ impl Jukebox {
             ours: None,
             turn: None,
             started: None,
+            is_held: false,
         };
         std::thread::spawn(move || worker.run());
         Self { shared, reception }
@@ -160,6 +161,8 @@ struct Worker {
     turn: Option<u32>,
     /// When something was last started, and how many streams there had been.
     started: Option<(Instant, u32)>,
+    /// The player has paused the broadcast. After a while the server says that it is over.
+    is_held: bool,
 }
 
 enum Ours {
@@ -296,10 +299,12 @@ impl Worker {
         let Some(Wish { media: Media::Radio(station), .. }) = wish else { return false };
         let is_new = self.started.is_some_and(|(at, _)| at.elapsed() < SOUND_TAKES);
         if is_new || self.reception.is_streaming() {
+            self.is_held = false;
             return false;
         }
-        let queue = self.look();
-        queue.is_ok_and(|queue| queue.is_over && queue.holds.as_ref() == Some(station))
+        let Ok(queue) = self.look() else { return false };
+        self.is_held |= !queue.is_playing && !queue.is_over;
+        queue.is_over && !self.is_held && queue.holds.as_ref() == Some(station)
     }
 
     fn start(&mut self, queue: &Queue, place: (usize, u32)) -> Result<Outcome, String> {
@@ -311,6 +316,7 @@ impl Worker {
 
     fn has_started(&mut self, streams_before: u32) {
         self.started = Some((Instant::now(), streams_before));
+        self.is_held = false;
     }
 
     /// The number of streams before the one that was asked for, while it has not come.
