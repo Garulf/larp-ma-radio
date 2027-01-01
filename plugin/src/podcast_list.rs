@@ -47,8 +47,13 @@ pub fn attach(module: HMODULE, entries: Vec<Entry>, log: Sender<String>) -> bool
     let hooked = is_as_expected(NEW_ARRAY)
         && is_as_expected(TAKE_MEMORY)
         && unsafe {
-            MAKE.hook(module, NEW_OBJECT, new_object as *const c_void)
-                && FIND.hook(module, FIND_METHOD, find_method as *const c_void)
+            crate::hook::attach(
+                module,
+                [
+                    (&MAKE, NEW_OBJECT, new_object as *const c_void),
+                    (&FIND, FIND_METHOD, find_method as *const c_void),
+                ],
+            )
         };
     hooked && OURS.set(Ours { entries, find_thread, log }).is_ok()
 }
@@ -70,6 +75,9 @@ unsafe extern "system" fn new_object(out: *mut u64, kind: u64, c: u64, d: u64) -
         let make = std::mem::transmute::<*mut c_void, MakeObject>(original);
         (make(out, kind, c, d), out.read())
     };
+    if OURS.get().is_none() {
+        return result;
+    }
     let module = c.wrapping_sub(PASSED_ALONG);
     match kind.wrapping_sub(module) {
         types::PAGE => {
@@ -77,7 +85,9 @@ unsafe extern "system" fn new_object(out: *mut u64, kind: u64, c: u64, d: u64) -
             PAGE.store(object, Relaxed);
             SHOWS.store(0, Relaxed);
         }
-        types::SHOW => _ = SHOWS.fetch_add(1, Relaxed),
+        types::SHOW if PAGE.load(Relaxed) != 0 && MODULE.load(Relaxed) == module => {
+            _ = SHOWS.fetch_add(1, Relaxed)
+        }
         _ => {}
     }
     result

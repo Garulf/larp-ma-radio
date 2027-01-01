@@ -10,6 +10,7 @@ use larp_ma_radio::wheel_window::{Look, Repaint, SLOTS, Wheel, Write};
 use std::ffi::c_void;
 use std::ops::Range;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 use vicehook::natives::AUDIO;
 use vicehook::sys;
@@ -22,6 +23,7 @@ static COUNT: Original = Original::new();
 static KEY: Original = Original::new();
 static TUNED: Original = Original::new();
 static TUNING: Original = Original::new();
+static READY: AtomicBool = AtomicBool::new(false);
 static WHEEL: Mutex<Wheel> = Mutex::new(Wheel::new());
 
 pub fn attach(module: HMODULE) -> bool {
@@ -31,11 +33,14 @@ pub fn attach(module: HMODULE) -> bool {
         (&TUNED, TUNED_TO, tuned_to),
         (&TUNING, TUNE, tune),
     ];
-    [STATION_LOOK, FIELD_CHANGED].iter().all(|function| function.is_there(read_memory, game(0)))
+    let hooks = hooks.map(|(original, game, ours)| (original, game, ours as *const c_void));
+    let ready = [STATION_LOOK, FIELD_CHANGED]
+        .iter()
+        .all(|function| function.is_there(read_memory, game(0)))
         // SAFETY: scripts call all of these with a pointer to a `Call`.
-        && hooks.into_iter().all(|(original, game, ours)| unsafe {
-            original.hook(module, game, ours as *const c_void)
-        })
+        && unsafe { crate::hook::attach(module, hooks) };
+    READY.store(ready, Ordering::Release);
+    ready
 }
 
 /// How many stations there really are.
@@ -53,6 +58,9 @@ fn game(place: u64) -> u64 {
 
 unsafe extern "system" fn station_count(call: &Call) {
     call.hand_on(&COUNT);
+    if !READY.load(Ordering::Acquire) {
+        return;
+    }
     let real = call.arguments::<0>().and_then(|_| call.answered());
     let Some(count) = real.filter(|count| *count as usize > SLOTS) else { return };
     let keys = (0..count).map(|index| ask(&KEY, &[index])).collect();

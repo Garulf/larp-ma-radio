@@ -2,7 +2,7 @@
 //! Which of the game's sound decoders play one of our stations. The game asks for every block of
 //! every sound, so that must not wait for anything.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 /// More than the game streams at once.
@@ -20,6 +20,7 @@ pub enum Tapped {
 
 pub struct Taps {
     taps: [Tap; MOST],
+    end: AtomicUsize,
     /// Held while they change. How often they did tells which are the oldest.
     changes: Mutex<u64>,
 }
@@ -48,11 +49,15 @@ impl Default for Taps {
 
 impl Taps {
     pub const fn new() -> Self {
-        Self { taps: [const { Tap::free() }; MOST], changes: Mutex::new(0) }
+        Self {
+            taps: [const { Tap::free() }; MOST],
+            end: AtomicUsize::new(0),
+            changes: Mutex::new(0),
+        }
     }
 
     pub fn find(&self, decoder: u64) -> Option<Tapped> {
-        let station = self.tap(decoder)?.station.load(Ordering::Acquire);
+        let station = self.tap(decoder)?.1.station.load(Ordering::Acquire);
         Some(match station {
             NO_STATION => Tapped::Leftover,
             station => Tapped::Station(station as usize),
@@ -63,9 +68,12 @@ impl Taps {
     pub fn assign(&self, decoder: u64, station: usize) {
         let mut changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
         *changes += 1;
-        let oldest = || self.taps.iter().min_by_key(|tap| tap.changed.load(Ordering::Relaxed));
-        let Some(tap) = self.tap(decoder).or_else(oldest) else { return };
-        for other in &self.taps {
+        let oldest = || {
+            self.taps.iter().enumerate().min_by_key(|(_, tap)| tap.changed.load(Ordering::Relaxed))
+        };
+        let Some((index, tap)) = self.tap(decoder).or_else(oldest) else { return };
+        let end = self.end.load(Ordering::Relaxed);
+        for other in &self.taps[..end] {
             if other.station.load(Ordering::Relaxed) == station as u32 {
                 other.station.store(NO_STATION, Ordering::Release);
             }
@@ -73,6 +81,9 @@ impl Taps {
         tap.station.store(station as u32, Ordering::Release);
         tap.decoder.store(decoder, Ordering::Release);
         tap.changed.store(*changes, Ordering::Relaxed);
+        if index >= end {
+            self.end.store(index + 1, Ordering::Release);
+        }
     }
 
     /// This decoder plays something else from now on.
@@ -81,15 +92,25 @@ impl Taps {
             return;
         }
         let _changes = self.changes.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(tap) = self.tap(decoder) {
+        if let Some((index, tap)) = self.tap(decoder) {
             tap.decoder.store(NO_DECODER, Ordering::Release);
             tap.station.store(NO_STATION, Ordering::Release);
             tap.changed.store(0, Ordering::Relaxed);
+            if index + 1 == self.end.load(Ordering::Relaxed) {
+                let mut end = index;
+                while end > 0 && self.taps[end - 1].decoder.load(Ordering::Relaxed) == NO_DECODER {
+                    end -= 1;
+                }
+                self.end.store(end, Ordering::Release);
+            }
         }
     }
 
-    fn tap(&self, decoder: u64) -> Option<&Tap> {
-        self.taps.iter().find(|tap| tap.decoder.load(Ordering::Acquire) == decoder)
+    fn tap(&self, decoder: u64) -> Option<(usize, &Tap)> {
+        self.taps[..self.end.load(Ordering::Acquire)]
+            .iter()
+            .enumerate()
+            .find(|(_, tap)| tap.decoder.load(Ordering::Acquire) == decoder)
     }
 }
 

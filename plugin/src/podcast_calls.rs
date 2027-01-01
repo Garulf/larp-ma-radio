@@ -38,10 +38,9 @@ pub fn attach(module: HMODULE, tape: Arc<Tape>) -> bool {
         (&JUMP, GO_TO, go_to),
         (&SKIP, SKIP_BY, skip_by),
     ];
+    let hooks = hooks.map(|(original, game, ours)| (original, game, ours as *const c_void));
     // SAFETY: scripts call all of these with a pointer to a `Call`.
-    let hooked = hooks.into_iter().all(|(original, game, ours)| unsafe {
-        original.hook(module, game, ours as *const c_void)
-    });
+    let hooked = unsafe { crate::hook::attach(module, hooks) };
     hooked && TAPE.set(tape).is_ok()
 }
 

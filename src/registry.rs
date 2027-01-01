@@ -168,10 +168,18 @@ fn broadcast(survey: &Survey, key: u32, order: u32) -> Descriptor {
 
 /// The station with this key, also one of the game's.
 pub fn find(game: &dyn Game, key: u32) -> Option<u64> {
+    find_again(game, key, None)
+}
+
+/// A station key is unique. Check both table membership and the key again after a reload.
+pub fn find_again(game: &dyn Game, key: u32, previous: Option<u64>) -> Option<u64> {
     let table = snapshot(game).ok()??;
     let has_key = |station: &u64| {
         read_descriptor(game, *station).is_some_and(|descriptor| u32_at(&descriptor, 8) == key)
     };
+    if let Some(station) = previous.filter(|s| table.slots.contains(s) && has_key(s)) {
+        return Some(station);
+    }
     table.slots.into_iter().find(has_key)
 }
 

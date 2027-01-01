@@ -209,3 +209,87 @@ fn anything_else_with_the_same_station_is_left_alone() {
     let memory = [a.to_vec(), other_picture, other_type, no_type, cut_off].concat();
     assert_eq!(repaint(&memory, &[(a, b)]).writes, []);
 }
+
+impl Repaint {
+    fn original(&mut self, start: u64, memory: &[u8], changes: &[(Look, Look)]) {
+        for (index, word) in memory.as_chunks::<WORD>().0.iter().enumerate() {
+            let place = index * WORD;
+            if is_type(*word, HOLDER) {
+                let pointer = |at| word_at(memory, place + at).map(u64::from_le_bytes);
+                self.holders.extend(pointer(SHOWN_OF_HOLDER).zip(pointer(STATE_OF_HOLDER)));
+                continue;
+            }
+            let Some((from, to)) = changes.iter().find(|(from, _)| from[..WORD] == word[..]) else {
+                continue;
+            };
+            if memory.get(place..place + from.len()) != Some(from) {
+                continue;
+            }
+            let has_type = |before: usize, offset| {
+                let object = place.checked_sub(before).and_then(|object| word_at(memory, object));
+                object.is_some_and(|word| is_type(word, offset))
+            };
+            if has_type(WORD, SHOWN) {
+                let picture = word_at(to, PICTURE_OF_LOOK).expect("a look has a picture");
+                self.shown.push((start + (place - WORD) as u64, picture));
+                self.writes.push(Write { place: start + place as u64, bytes: to.to_vec() });
+            } else if has_type(WORD + KEY, OWN) {
+                let bytes = [&to[..4], &[0; 4], to].concat();
+                self.writes.push(Write { place: start + (place - KEY) as u64, bytes });
+            }
+        }
+    }
+}
+
+#[test]
+fn filtering_blocks_preserves_every_write_in_order() {
+    let (a, b, c) = (look(1, 10), look(2, 20), look(3, 30));
+    let mut changes = vec![(a, b), (a, c), (b, c)];
+    let mut seed = 42u64;
+    let mut random = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed >> 32
+    };
+    let mut parts = Vec::new();
+    for offset in 0..32 {
+        let mut part = vec![0; offset * WORD];
+        part.extend(own(MODULE, a));
+        part.extend(on_page(MODULE, b));
+        part.extend(holder(START + (offset * WORD + 32) as u64, START + 0x400));
+        part.extend(words(&[MODULE + OWN, MODULE + SHOWN]));
+        part.extend(a);
+        part.extend(words(&[MODULE + SHOWN, MODULE + HOLDER]));
+        part.extend([0; 8]);
+        for cut in 0..=64 {
+            parts.push(part[..part.len() - cut].to_vec());
+        }
+    }
+    for _ in 0..100 {
+        let mut part = Vec::new();
+        for _ in 0..128 {
+            match random() % 16 {
+                0 => part.extend(own(MODULE, a)),
+                1 => part.extend(on_page(MODULE, b)),
+                2 => part.extend(holder(START, START + 16)),
+                3 => part.extend(words(&[OWN, SHOWN, HOLDER])),
+                4 => part.extend(a),
+                _ => part.extend(random().to_le_bytes()),
+            }
+        }
+        part.truncate(part.len() - (random() % 40) as usize);
+        parts.push(part);
+    }
+    for _ in 0..2 {
+        for memory in &parts {
+            let mut expected = Repaint::default();
+            expected.original(START, memory, &changes);
+            let got = repaint(memory, &changes);
+            assert_eq!(got.writes, expected.writes);
+            assert_eq!(got.holders, expected.holders);
+            assert_eq!(got.shown, expected.shown);
+            let read = |_| Some((MODULE + STATE).to_le_bytes());
+            assert_eq!(got.pictures(read), expected.pictures(read));
+        }
+        changes.clear();
+    }
+}

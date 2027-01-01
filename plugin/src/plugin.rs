@@ -3,6 +3,7 @@ use crate::live_game::{LiveGame, Settings};
 use crate::now_playing::NowPlaying;
 use crate::podcast_calls::CarrierKeeper;
 use crate::{carrier, pictures, podcast_calls, podcast_list, wheel_look, wheel_slots};
+use larp_ma_radio::artwork::{self, Picture};
 use larp_ma_radio::config::{self, Config, KEY_FILE, TOKEN_FILE};
 use larp_ma_radio::jukebox::Jukebox;
 use larp_ma_radio::music_assistant::Server;
@@ -59,14 +60,22 @@ fn run() {
         let (reception, say) = (reception.clone(), Sender::clone(&say));
         move || speaker.run(reception, say)
     });
-    let (mut stations, tape) = read_lineup(&server, playlists);
+    let (mut stations, mut shows) = read_lineup(&server, playlists);
     log(&format!("game code matches; adding {} station(s)", stations.len()));
 
     let scenes = SceneBoard::default();
     let keys: Vec<NewStation> =
         (FIRST_KEY..).take(stations.len()).map(|key| NewStation { key }).collect();
-    let mut tiles = wheel_look::prepare(&folder, &stations, &keys);
-    let entries = tape.as_ref().map(|tape| wheel_look::prepare_podcasts(&folder, tape.shows()));
+    let station_art =
+        stations.iter_mut().map(|s| Picture { name: s.name.clone(), cover: s.cover.take() });
+    let show_art =
+        shows.iter_mut().flatten().map(|s| Picture { name: s.name.clone(), cover: s.cover.take() });
+    let inputs = station_art.chain(show_art).collect();
+    let mut prepared = artwork::lineup(&folder, inputs, || vicehook::wait(0)).into_iter();
+    let mut tiles = wheel_look::prepare(&stations, &keys, &mut prepared);
+    let tape = shows.map(|shows| Arc::new(Tape::new(shows)));
+    let entries =
+        tape.as_ref().map(|tape| wheel_look::prepare_podcasts(tape.shows(), &mut prepared));
     if !pictures::attach(module) {
         log("the stations have no pictures: the game's code differs");
         tiles.clear();
@@ -77,7 +86,7 @@ fn run() {
     stations.extend(tape.clone().map(Station::podcasts));
     let jukebox = Jukebox::start(server, reception.clone(), Sender::clone(&say));
     if !carrier::attach(module, SharedDeck::clone(&deck), reception.clone()) {
-        return log("the game's sound code differs; nothing was changed");
+        return log("the game's sound code differs; no stations were added");
     }
     let board = SharedDeck::clone(&deck);
     let player = Player::new(stations, name, jukebox, reception, scenes.clone(), board);
@@ -132,6 +141,7 @@ fn run() {
 #[derive(Default)]
 struct TableWatcher {
     registry: Registry,
+    podcasts: Option<u64>,
     last_outcome: Option<Outcome>,
     wheel: Wheel,
     /// What to put on the wheel's list, until the game refuses it.
@@ -153,7 +163,8 @@ impl TableWatcher {
             }
         }
         let outcome = result.map_err(|refusal| format!("{refusal:?}"))?;
-        carrier::stations_are(self.registry.stations(), registry::find(game, podcasts::STATION));
+        self.podcasts = registry::find_again(game, podcasts::STATION, self.podcasts);
+        carrier::stations_are(self.registry.stations(), self.podcasts);
         if self.last_outcome != Some(outcome) {
             log(&format!("{outcome:?}, {} stations unlocked", game.unlocked_count()));
             self.last_outcome = Some(outcome);
@@ -192,7 +203,10 @@ fn read_text(folder: &Path, file: &str) -> Result<String, String> {
 
 /// The stations of the wheel, and the podcasts. Asks for both at once, and waits so long that the
 /// game still starts in good time.
-fn read_lineup(server: &Server, chosen: Vec<String>) -> (Vec<Station>, Option<Arc<Tape>>) {
+fn read_lineup(
+    server: &Server,
+    chosen: Vec<String>,
+) -> (Vec<Station>, Option<Vec<podcasts::Show>>) {
     let deadline = Instant::now() + PATIENCE_FOR_SERVER;
     let playlists = in_background(server.clone(), {
         let chosen = chosen.clone();
@@ -206,7 +220,7 @@ fn read_lineup(server: &Server, chosen: Vec<String>) -> (Vec<Station>, Option<Ar
         ));
     }
     let shows = wait_for("podcasts", podcasts, deadline).filter(|shows| !shows.is_empty());
-    (stations.unwrap_or_default(), shows.map(|shows| Arc::new(Tape::new(shows))))
+    (stations.unwrap_or_default(), shows)
 }
 
 type Answer<T> = Result<T, String>;

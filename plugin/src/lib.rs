@@ -3,6 +3,8 @@
 mod carrier;
 #[cfg(windows)]
 mod hook;
+#[cfg(any(windows, test))]
+mod install;
 #[cfg(windows)]
 mod live_game;
 #[cfg(windows)]

@@ -2,6 +2,9 @@
 //! Station pictures in the form the game stores its own: 512 by 512 pixels, BC1 blocks, laid out in
 //! 64 KB tiles.
 
+mod lineup;
+pub use lineup::{Picture, Prepared, lineup};
+
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageReader, Limits, Rgba, RgbaImage, imageops};
 use std::io::Cursor;
