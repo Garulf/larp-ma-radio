@@ -94,7 +94,7 @@ fn main() {
             let mut samples = [0; 2 * BLOCK];
             mixer.fill(heard, &mut reception.audio(), level, loudness, &mut samples);
             let out = samples.as_chunks::<2>().0.iter().map(|[left, _]| f32::from(*left) / FULL);
-            let is_on = song.as_ref().is_some_and(|(_, song)| song.title != "Tuning in");
+            let is_on = song.as_ref().is_none_or(|(_, song)| song.title != "Tuning in");
             if station.is_some()
                 && is_on
                 && start.elapsed() > Duration::from_millis(500)
